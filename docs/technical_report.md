@@ -142,6 +142,8 @@ R_pitch_optical = [1 0 0; 0 0 1; 0 -1 0]
 
 ![PENDING 识别与位姿解算（静止靶，重投影 1.25 px，PnP 偏差 0.6 cm）](figures/detection_pending.png)
 
+![固定靶阶段同框：PENDING（4 根）与 ACTIVE（左右 2 根），左上角为状态/角度/弹道 HUD](figures/states_demo.png)
+
 ---
 
 ## 5. 待激活靶位姿解算（考核题目 3）
