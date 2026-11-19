@@ -75,6 +75,12 @@ struct AimParams
   /// 单个待激活靶最多允许发射的弹丸数。
   int maxShotsPerTarget = 4;
 
+  /// 是否单发点射：每次满足开火条件只发 1 颗，等待冷却后再决定下一发。
+  bool singleShot = true;
+
+  /// 单发点射冷却时间（s）：覆盖弹丸飞行 + 裁判判定 + 视觉确认。
+  double shotCooldown = 0.50;
+
   /// 待激活靶切换前停止开火的时间（s）。
   double switchGuard = 2.7;
 
@@ -295,6 +301,7 @@ private:
   double cmdPitchRate_ = 0.0;      ///< 解算 pitch 角速度的平滑估计（rad/s）
   double rangeEma_ = 1.95;         ///< 目标距离的滑动平均（m）
   double lastHitTheta_ = 100.0;    ///< 最近一次命中的极角（去重）
+  double lastShotCmdT_ = -1.0;     ///< 最近一次下发开火指令的时刻（s）
 };
 
 }  // namespace robomini_autoaim

@@ -202,6 +202,8 @@ private:
     declare_parameter<double>("cmd_time_constant", 0.10);
     declare_parameter<double>("cmd_max_accel", 5.0);
     declare_parameter<int>("max_shots_per_target", 4);
+    declare_parameter<bool>("single_shot", true);
+    declare_parameter<double>("shot_cooldown", 0.50);
     declare_parameter<double>("switch_guard", 2.7);
     declare_parameter<bool>("stop_on_small_stuck", true);
     declare_parameter<bool>("stop_on_big", true);
@@ -282,7 +284,9 @@ private:
     aimParams_.fireToleranceMovingDeg = get_parameter("fire_tolerance_moving_deg").as_double();
     aimParams_.maxCmdRate = get_parameter("max_cmd_rate").as_double();
     aimParams_.firePixelTolerance = get_parameter("fire_pixel_tolerance").as_double();
-    aimParams_.maxShotsPerTarget = get_parameter("max_shots_per_target").as_int();
+    aimParams_.maxShotsPerTarget = static_cast<int>(get_parameter("max_shots_per_target").as_int());
+    aimParams_.singleShot = get_parameter("single_shot").as_bool();
+    aimParams_.shotCooldown = get_parameter("shot_cooldown").as_double();
     aimParams_.switchGuard = get_parameter("switch_guard").as_double();
     aimParams_.staticOmega = get_parameter("static_omega").as_double();
     aimParams_.yawOffsetDeg = get_parameter("yaw_offset_deg").as_double();

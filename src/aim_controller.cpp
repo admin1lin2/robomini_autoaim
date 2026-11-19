@@ -65,6 +65,7 @@ void AimController::reset()
   cmdPitchRate_ = 0.0;
   rangeEma_ = 1.95;
   lastHitTheta_ = 100.0;
+  lastShotCmdT_ = -1.0;
 }
 
 /**
@@ -469,13 +470,21 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   const bool canFire = params_.enableFire && sol.ok && aligned && alignedFrames_ >= 3 &&
                        shotsTarget_ < params_.maxShotsPerTarget && !nearSwitch;
 
-  out.fire = canFire;
-  out.mode = canFire ? 2 : 1;
+  // 单发点射：满足开火条件时只下发一帧 mode=2，然后冷却 shotCooldown 秒再评估。
+  // 这样不会在短时间内连发两颗，给弹丸飞行/裁判判定/视觉确认留出时间。
+  const bool cooldownOk = (lastShotCmdT_ < 0.0) ||
+                          (t - lastShotCmdT_ >= std::max(0.05, params_.shotCooldown));
+  const bool trigger = canFire && (!params_.singleShot || cooldownOk);
+  if (trigger) {
+    lastShotCmdT_ = t;
+  }
+  out.fire = trigger;
+  out.mode = trigger ? 2 : 1;
   out.yaw = lastCmdYaw_;
   out.pitch = lastCmdPitch_;
   out.yawVel = cmdVelYaw_;
   out.pitchVel = cmdVelPitch_;
-  out.state = canFire ? "FIRE" : "TRACK";
+  out.state = trigger ? "FIRE" : "TRACK";
   return out;
 }
 
