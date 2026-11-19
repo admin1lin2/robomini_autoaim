@@ -44,6 +44,14 @@ namespace robomini_autoaim
 namespace
 {
 
+/**
+ * @brief 四元数 (w,x,y,z) 转旋转矩阵。
+ * @param w 实部
+ * @param x x 分量
+ * @param y y 分量
+ * @param z z 分量
+ * @return 归一化后的旋转矩阵
+ */
 Mat3 quatToMat(double w, double x, double y, double z)
 {
   const double n = std::sqrt(w * w + x * x + y * y + z * z);
@@ -59,6 +67,12 @@ Mat3 quatToMat(double w, double x, double y, double z)
               2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y));
 }
 
+/**
+ * @brief 把 double 格式化为固定小数位字符串（HUD 用）。
+ * @param v    数值
+ * @param prec 小数位数
+ * @return 格式化字符串
+ */
 std::string fmt(double v, int prec = 2)
 {
   char buf[64];
@@ -66,6 +80,11 @@ std::string fmt(double v, int prec = 2)
   return std::string(buf);
 }
 
+/**
+ * @brief 按靶灯态返回绘图颜色（pending 绿 / active 黄）。
+ * @param state 0=off，1=pending，2=active
+ * @return BGR 颜色
+ */
 cv::Scalar stateColor(int state)
 {
   if (state == 1) {
@@ -79,9 +98,20 @@ cv::Scalar stateColor(int state)
 
 }  // namespace
 
+/**
+ * @brief 能量机关自瞄主节点。
+ *
+ * 订阅：/camera/image_raw、/camera/camera_info、/gimbal_to_vision；
+ * 发布：/vision_to_gimbal、/autoaim/annotated、/autoaim/rune、/autoaim/aim_status。
+ *
+ * /rune/state 与 /score 只用于 HUD 显示和“停止条件”监测，不参与任何瞄准/开火决策。
+ */
 class AutoAimNode : public rclcpp::Node
 {
 public:
+  /**
+   * @brief 构造节点：声明/加载参数、创建检测器/位姿解算器/控制器、建立 ROS 接口。
+   */
   AutoAimNode() : rclcpp::Node("robomini_autoaim")
   {
     declareParameters();
@@ -107,12 +137,7 @@ public:
         "/gimbal_to_vision", 20,
         std::bind(&AutoAimNode::onGimbal, this, std::placeholders::_1));
     subRuneState_ = create_subscription<robomini_interfaces::msg::RuneState>(
-        "/rune/state", 10,
-        [this](const robomini_interfaces::msg::RuneState::SharedPtr msg) {
-          refereeMode_ = msg->mode;
-          refereeRound_ = msg->round;
-          refereeValid_ = true;
-        });
+        "/rune/state", 10, std::bind(&AutoAimNode::onRuneState, this, std::placeholders::_1));
     subScore_ = create_subscription<robomini_interfaces::msg::ScoreBoard>(
         "/score", 10,
         [this](const robomini_interfaces::msg::ScoreBoard::SharedPtr msg) {
@@ -138,6 +163,9 @@ private:
   };
 
   // ------------------------------------------------------------------ 参数
+  /**
+   * @brief 声明全部 ROS 参数及默认值。
+   */
   void declareParameters()
   {
     declare_parameter<std::string>("side", "blue");
@@ -159,14 +187,22 @@ private:
     declare_parameter<double>("gravity", 9.8);
 
     declare_parameter<bool>("enable_fire", true);
-    declare_parameter<bool>("lead", true);
+    declare_parameter<bool>("lead", false);
     declare_parameter<double>("latency", 0.04);
     declare_parameter<double>("fire_tolerance_deg", 1.2);
     declare_parameter<double>("fire_tolerance_moving_deg", 2.2);
-    declare_parameter<double>("max_cmd_rate", 0.75);
+    declare_parameter<double>("max_cmd_rate", 1.2);
+    declare_parameter<double>("max_cmd_rate_moving", 1.8);
     declare_parameter<double>("fire_pixel_tolerance", 22.0);
+    declare_parameter<double>("fire_pixel_tolerance_moving", 65.0);
+    declare_parameter<double>("cmd_deadband_deg", 0.15);
+    declare_parameter<double>("cmd_time_constant", 0.10);
+    declare_parameter<double>("cmd_max_accel", 5.0);
     declare_parameter<int>("max_shots_per_target", 4);
-    declare_parameter<double>("switch_guard", 2.4);
+    declare_parameter<double>("switch_guard", 2.7);
+    declare_parameter<bool>("stop_on_small_stuck", true);
+    declare_parameter<bool>("stop_on_big", true);
+    declare_parameter<double>("small_stuck_time", 0.8);
     declare_parameter<double>("static_omega", 0.12);
     declare_parameter<double>("yaw_offset_deg", 0.0);
     declare_parameter<double>("pitch_offset_deg", 0.0);
@@ -195,6 +231,9 @@ private:
     declare_parameter<double>("fps_log_period", 5.0);
   }
 
+  /**
+   * @brief 从 ROS 参数加载几何/检测/控制参数，并配置检测器与控制器。
+   */
   void loadParameters()
   {
     const std::string side = get_parameter("side").as_string();
@@ -274,6 +313,10 @@ private:
   }
 
   // ------------------------------------------------------------------ 回调
+  /**
+   * @brief 相机内参回调：更新针孔模型并同步给位姿解算器/控制器。
+   * @param msg CameraInfo 消息
+   */
   void onCameraInfo(const sensor_msgs::msg::CameraInfo::SharedPtr msg)
   {
     if (msg->k.size() < 9) {
@@ -294,6 +337,14 @@ private:
     }
   }
 
+  /**
+   * @brief 云台反馈回调。
+   *
+   * 用 IMU 四元数（200 Hz）提取 pitch_link 姿态，记录历史样本（按仿真时刻），
+   * 供 onImage() 按图像曝光时刻查表，降低 20 Hz 关节状态的量化误差。
+   *
+   * @param msg GimbalToVision 消息
+   */
   void onGimbal(const robomini_interfaces::msg::GimbalToVision::SharedPtr msg)
   {
     GimbalSample s;
@@ -325,6 +376,15 @@ private:
     haveGimbal_ = true;
   }
 
+  /**
+   * @brief 查询图像时刻的云台姿态。
+   *
+   * 在历史样本中找与 (t + gimbal_state_delay) 最近的样本；找不到时退回最新样本。
+   *
+   * @param t   图像曝光时刻（仿真时间，s）
+   * @param[out] out 云台样本
+   * @return 是否有可用反馈
+   */
   bool gimbalAt(double t, GimbalSample &out) const
   {
     if (!haveGimbal_) {
@@ -354,6 +414,66 @@ private:
     return true;
   }
 
+  /**
+   * @brief 处理裁判侧 /rune/state（只用于 HUD 显示与"停止条件"监测，不参与控制）。
+   *
+   * 停止条件（用户要求）：
+   *   1. 小能量机关出现官方状态机卡死：4 个靶已激活、1 个熄灭、无 pending，
+   *      持续 small_stuck_time 秒后直接关闭程序（不再空转）；
+   *   2. 进入大能量机关（big）：不处理 big，直接关闭程序。
+   *
+   * 注意：该回调只做监测/退出，不改变任何瞄准/开火决策。
+   *
+   * @param msg 裁判状态消息
+   */
+  void onRuneState(const robomini_interfaces::msg::RuneState::SharedPtr msg)
+  {
+    refereeMode_ = msg->mode;
+    refereeRound_ = msg->round;
+    refereeValid_ = true;
+
+    if (msg->mode == "big" && stopOnBig_) {
+      RCLCPP_WARN(get_logger(), "检测到 big 模式：按配置不处理 big，停止程序");
+      rclcpp::shutdown();
+      return;
+    }
+
+    int pendingCount = 0;
+    int activeCount = 0;
+    int offCount = 0;
+    for (const auto state : msg->target_states) {
+      if (state == 1) {
+        ++pendingCount;
+      } else if (state == 2) {
+        ++activeCount;
+      } else {
+        ++offCount;
+      }
+    }
+
+    // 小能量机关官方状态机在“仅剩最后一个未激活靶超时”时会把它熄灭且不再选新靶，
+    // 形成 4 active / 1 off / 0 pending 的死局。此时按用户要求直接停止程序。
+    if (stopOnSmallStuck_ && msg->mode == "small" && activeCount == 4 &&
+        pendingCount == 0 && offCount == 1) {
+      const double t = msg->stamp.sec + msg->stamp.nanosec * 1e-9;
+      if (smallStuckSince_ < 0.0) {
+        smallStuckSince_ = t;
+      } else if (t - smallStuckSince_ > smallStuckTime_) {
+        RCLCPP_WARN(get_logger(),
+                    "小能量机关卡死（4 active / 1 off / 0 pending）超过 %.1f s，停止程序",
+                    smallStuckTime_);
+        rclcpp::shutdown();
+        return;
+      }
+    } else {
+      smallStuckSince_ = -1.0;
+    }
+  }
+
+  /**
+   * @brief 主处理回调：图像 -> 检测 -> 位姿 -> 控制 -> 发布/标注。
+   * @param msg 相机图像消息
+   */
   void onImage(const sensor_msgs::msg::Image::SharedPtr msg)
   {
     const auto tStart = std::chrono::steady_clock::now();
@@ -483,6 +603,16 @@ private:
   }
 
   // ------------------------------------------------------------------ 标注
+  /**
+   * @brief 在图像上绘制灯条、靶框、状态标签、预测瞄准点与 HUD。
+   * @param[in,out] image     待标注的 BGR 图像
+   * @param solutions         本帧位姿解算结果
+   * @param decision          控制器输出
+   * @param fb                图像时刻云台反馈
+   * @param tImage            图像时刻（s）
+   * @param dt                帧间隔（s）
+   * @param clusters          原始聚类（调试用）
+   */
   void annotate(cv::Mat &image, const std::vector<TargetSolution> &solutions,
                 const AimDecision &decision, const GimbalFeedback &fb,
                 double tImage, double dt, const std::vector<TargetCluster> &clusters)
@@ -624,6 +754,13 @@ private:
   }
 
   // ------------------------------------------------------------------ 消息
+  /**
+   * @brief 构造 /autoaim/rune 观测消息。
+   * @param header    图像头
+   * @param solutions 本帧位姿解算结果
+   * @param decision  控制器输出
+   * @return RuneObservation 消息
+   */
   robomini_autoaim::msg::RuneObservation buildRuneMsg(
       const std_msgs::msg::Header &header, const std::vector<TargetSolution> &solutions,
       const AimDecision &decision)
@@ -670,6 +807,12 @@ private:
     return msg;
   }
 
+  /**
+   * @brief 构造 /autoaim/aim_status 调试消息。
+   * @param header   图像头
+   * @param decision 控制器输出
+   * @return AimStatus 消息
+   */
   robomini_autoaim::msg::AimStatus buildStatusMsg(const std_msgs::msg::Header &header,
                                                   const AimDecision &decision)
   {
@@ -742,6 +885,10 @@ private:
   bool refereeValid_ = false;
   std::string refereeMode_;
   uint32_t refereeRound_ = 0;
+  bool stopOnSmallStuck_ = true;
+  bool stopOnBig_ = true;
+  double smallStuckTime_ = 0.8;
+  double smallStuckSince_ = -1.0;
   int refereeScore_ = 0;
   uint32_t refereeBalls_ = 0;
 
@@ -759,6 +906,9 @@ private:
 
 }  // namespace robomini_autoaim
 
+/**
+ * @brief 节点入口：初始化 ROS、创建节点并 spin。
+ */
 int main(int argc, char **argv)
 {
   rclcpp::init(argc, argv);

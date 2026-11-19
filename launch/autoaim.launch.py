@@ -14,13 +14,20 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, Shutdown
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
 def _launch_setup(context, *args, **kwargs):
+    """根据 launch 参数组装自瞄节点与相机显示节点。
+
+    参数：
+        side/fire/display/record/record_path/lead 见 generate_launch_description()。
+    返回：
+        launch.actions 列表（autoaim_node，以及 display=true 时的 camera_view_node）。
+    """
     share = get_package_share_directory("robomini_autoaim")
     config = os.path.join(share, "config", "autoaim.yaml")
 
@@ -47,6 +54,9 @@ def _launch_setup(context, *args, **kwargs):
                 "record_path": record_path if record else "",
             },
         ],
+        # 节点正常退出（例如 small 卡死 / 进入 big 时主动 shutdown）时，
+        # 同步结束本 launch，避免相机显示节点残留。
+        on_exit=Shutdown(reason="autoaim finished"),
     )
 
     camera_view = Node(
@@ -69,10 +79,11 @@ def _launch_setup(context, *args, **kwargs):
 
 
 def generate_launch_description():
+    """构造 launch 描述：声明参数并绑定 _launch_setup 回调。"""
     return LaunchDescription([
         DeclareLaunchArgument("side", default_value="blue", description="blue / red"),
         DeclareLaunchArgument("fire", default_value="true", description="是否允许开火"),
-        DeclareLaunchArgument("lead", default_value="true", description="是否启用运动提前量"),
+        DeclareLaunchArgument("lead", default_value="false", description="是否启用运动提前量"),
         DeclareLaunchArgument("display", default_value="true", description="是否打开 OpenCV 实时窗口"),
         DeclareLaunchArgument("record", default_value="false", description="是否录制标注视频"),
         DeclareLaunchArgument("record_path", default_value="autoaim_demo.mp4",

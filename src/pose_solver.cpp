@@ -11,6 +11,15 @@ namespace robomini_autoaim
 namespace
 {
 
+/**
+ * @brief 计算 PnP 解的重投影 RMS 误差。
+ * @param objectPoints 目标系 3D 点
+ * @param imagePoints  观测像素点
+ * @param K            相机内参矩阵
+ * @param rvec         旋转向量
+ * @param tvec         平移向量
+ * @return 重投影 RMS（px）
+ */
 double rmsReprojection(const std::vector<cv::Point3f> &objectPoints,
                        const std::vector<cv::Point2f> &imagePoints,
                        const cv::Mat &K,
@@ -30,6 +39,18 @@ double rmsReprojection(const std::vector<cv::Point3f> &objectPoints,
 
 }  // namespace
 
+/**
+ * @brief 把某极角下的模型灯条投影到图像，并计算灯条长轴的投影像素方向。
+ *
+ * 灯条长轴方向用“中心点”和“中心 + 0.02 m 沿长轴”两点投影之差得到；
+ * 该方向用于 assignmentCost() 的方向一致性项。
+ *
+ * @param theta 靶心极角（rad）
+ * @param state 1=pending（4 根），2=active（2 根）
+ * @param Rcam  相机->世界旋转
+ * @param pcam  相机世界坐标
+ * @return 投影结果（ok=false 表示有灯条在相机后方）
+ */
 PoseSolver::Projection PoseSolver::projectBars(double theta, int state,
                                                const Mat3 &Rcam, const Vec3 &pcam) const
 {
@@ -63,6 +84,20 @@ PoseSolver::Projection PoseSolver::projectBars(double theta, int state,
   return out;
 }
 
+/**
+ * @brief 计算观测灯条到模型灯条的最优单射分配代价。
+ *
+ * 通过回溯枚举 n! 种分配（n<=4），代价为像素距离² + 方向误差²。
+ * 方向项权重由 orientationWeight_ 控制，用于打破 90° 旋转对称。
+ *
+ * @param obs        观测灯条中心（px）
+ * @param obsAxes    观测灯条长轴方向（rad）
+ * @param model      模型灯条中心投影（px）
+ * @param modelAxes  模型灯条长轴方向（rad）
+ * @param[out] cost        最小代价
+ * @param[out] assignment  观测->模型索引
+ * @return 是否存在可行分配
+ */
 bool PoseSolver::assignmentCost(const std::vector<cv::Point2f> &obs,
                                 const std::vector<double> &obsAxes,
                                 const std::vector<cv::Point2f> &model,
@@ -120,6 +155,22 @@ bool PoseSolver::assignmentCost(const std::vector<cv::Point2f> &obs,
   return true;
 }
 
+/**
+ * @brief 解算一个靶聚类的位姿（圆约束 + PnP 交叉验证）。
+ *
+ * 流程：
+ *   1. 若有 theta 先验，做局部搜索；否则/局部不可信时做全局粗搜；
+ *   2. 对最优 theta 做局部细化，得到靶心世界坐标/靶面旋转/重投影误差；
+ *   3. 若为 pending 且观测到 4 根灯条，再做独立 PnP（IPPE + LM）交叉验证。
+ *
+ * @param cluster   靶聚类
+ * @param Rcam      相机->世界旋转
+ * @param pcam      相机世界坐标
+ * @param[out] out  解算结果
+ * @param thetaHint 极角先验（rad；<0 表示无先验）
+ * @param hintRange 先验搜索半径（rad）
+ * @return 是否解算成功
+ */
 bool PoseSolver::solve(const TargetCluster &cluster, const Mat3 &Rcam, const Vec3 &pcam,
                        TargetSolution &out, double thetaHint, double hintRange) const
 {

@@ -3,6 +3,10 @@
 namespace robomini_autoaim
 {
 
+/**
+ * @brief 按阵营设置默认安装参数（base 位置/朝向、能量机关圆心）。
+ * @param s "blue" 或 "red"；其他值按 blue 处理
+ */
 void LauncherGeometry::configureSide(const std::string &s)
 {
   side = (s == "red") ? "red" : "blue";
@@ -17,6 +21,12 @@ void LauncherGeometry::configureSide(const std::string &s)
   }
 }
 
+/**
+ * @brief 云台关节角 -> 枪口世界坐标。
+ * @param yaw   偏航关节角（rad）
+ * @param pitch 俯仰关节角（rad）
+ * @return 枪口世界坐标（m）
+ */
 Vec3 LauncherGeometry::muzzlePosition(double yaw, double pitch) const
 {
   // yaw_link 系下：pitch 轴位置 + 绕 X 旋转后的 (pitch_link 偏移 + 枪口偏移)
@@ -31,6 +41,12 @@ Vec3 LauncherGeometry::muzzlePosition(double yaw, double pitch) const
   return basePosition + mul(baseRot(), baseFrame);
 }
 
+/**
+ * @brief 云台关节角 -> 相机光心世界坐标。
+ * @param yaw   偏航关节角（rad）
+ * @param pitch 俯仰关节角（rad）
+ * @return 相机光心世界坐标（m）
+ */
 Vec3 LauncherGeometry::cameraPosition(double yaw, double pitch) const
 {
   const Vec3 pitchLinkInYaw(0.0, 0.0, pitchAxisZ);
@@ -43,6 +59,12 @@ Vec3 LauncherGeometry::cameraPosition(double yaw, double pitch) const
   return basePosition + mul(baseRot(), baseFrame);
 }
 
+/**
+ * @brief 云台关节角 -> 相机光学系世界旋转（X 右 / Y 下 / Z 前）。
+ * @param yaw   偏航关节角（rad）
+ * @param pitch 俯仰关节角（rad）
+ * @return 相机->世界旋转矩阵
+ */
 Mat3 LauncherGeometry::cameraRotation(double yaw, double pitch) const
 {
   // pitch_link 光学系：X 右、Y 下、Z 前（ROS 光学系约定）。
@@ -52,11 +74,22 @@ Mat3 LauncherGeometry::cameraRotation(double yaw, double pitch) const
   return mul(mul(mul(baseRot(), rotZ(yaw)), rotX(pitch)), opticalFromPitch);
 }
 
+/**
+ * @brief 云台关节角 -> 枪管方向（世界单位向量）。
+ * @param yaw   偏航关节角（rad）
+ * @param pitch 俯仰关节角（rad）
+ * @return 枪管方向单位向量
+ */
 Vec3 LauncherGeometry::barrelDirection(double yaw, double pitch) const
 {
   return mul(mul(mul(baseRot(), rotZ(yaw)), rotX(pitch)), Vec3(0.0, 1.0, 0.0));
 }
 
+/**
+ * @brief 靶面坐标系（X=切向、Y=外法向、Z=X×Y）。
+ * @param theta 靶心极角（rad）
+ * @return 靶面->世界旋转矩阵
+ */
 Mat3 LauncherGeometry::targetFrame(double theta) const
 {
   const Vec3 et(-std::sin(theta), 0.0, std::cos(theta));
@@ -67,6 +100,12 @@ Mat3 LauncherGeometry::targetFrame(double theta) const
               et[2], n[2], z[2]);
 }
 
+/**
+ * @brief 灯条中心世界坐标。
+ * @param theta 靶心极角（rad）
+ * @param state 1=pending（4 根全亮）；2=active（仅 2 根切向灯条）
+ * @return 灯条中心世界坐标列表
+ */
 std::vector<Vec3> LauncherGeometry::barCenters(double theta, int state) const
 {
   const Vec3 er(std::cos(theta), 0.0, std::sin(theta));
@@ -85,6 +124,15 @@ std::vector<Vec3> LauncherGeometry::barCenters(double theta, int state) const
   return bars;
 }
 
+/**
+ * @brief 低速弹道（直接命中）俯仰角（平射解）。
+ * @param horizontalDistance 水平距离（m）
+ * @param deltaZ             目标相对枪口的高度差（m）
+ * @param speed              弹丸初速（m/s）
+ * @param gravity            重力加速度（m/s²）
+ * @param[out] pitch         解算出的俯仰角（rad）
+ * @return 是否有解
+ */
 bool ballisticPitch(double horizontalDistance,
                     double deltaZ,
                     double speed,
@@ -107,6 +155,17 @@ bool ballisticPitch(double horizontalDistance,
   return std::isfinite(pitch);
 }
 
+/**
+ * @brief 由图像 bearing + 当前云台角解算瞄准角（相机相对法）。
+ * @param g     发射架几何
+ * @param cam   相机内参
+ * @param u     目标中心像素 u
+ * @param v     目标中心像素 v
+ * @param range 目标距离估计（m）
+ * @param yaw   图像时刻偏航关节角（rad）
+ * @param pitch 图像时刻俯仰关节角（rad）
+ * @return 瞄准解
+ */
 AimSolution solveAimFromBearing(const LauncherGeometry &g,
                                 const CameraIntrinsics &cam,
                                 double u,
@@ -148,6 +207,16 @@ AimSolution solveAimFromBearing(const LauncherGeometry &g,
   return out;
 }
 
+/**
+ * @brief 给定目标世界坐标，解算云台关节角（含重力补偿，迭代处理枪口随俯仰变化）。
+ * @param g            发射架几何
+ * @param targetWorld  目标世界坐标（m）
+ * @param yaw0         偏航迭代初值（rad）
+ * @param pitch0       俯仰迭代初值（rad）
+ * @param yawOffset    偏航标定补偿（rad）
+ * @param pitchOffset  俯仰标定补偿（rad）
+ * @return 瞄准解（ok=false 表示不可达）
+ */
 AimSolution solveAim(const LauncherGeometry &g,
                      const Vec3 &targetWorld,
                      double yaw0,

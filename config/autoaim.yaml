@@ -28,14 +28,24 @@ robomini_autoaim:
 
     # ---- 控制 ----
     enable_fire: true
-    lead: true
+    lead: false              # 运动提前量（默认关闭以保证云台稳定；需要时可开）
     latency: 0.04
     fire_tolerance_deg: 1.2
     fire_tolerance_moving_deg: 2.2
-    fire_pixel_tolerance: 38.0
-    max_cmd_rate: 1.0
+    fire_pixel_tolerance: 22.0
+    fire_pixel_tolerance_moving: 65.0
+    max_cmd_rate: 1.2
+    max_cmd_rate_moving: 1.8
+    # 云台指令整形：死区 + 一阶平滑 + 加速度限幅（抑制抖动）
+    cmd_deadband_deg: 0.15
+    cmd_time_constant: 0.10
+    cmd_max_accel: 5.0
     max_shots_per_target: 4
-    switch_guard: 2.0
+    switch_guard: 2.7
+    # 官方状态机在 small 4/5 时可能卡死：检测到后直接停止程序
+    stop_on_small_stuck: true
+    stop_on_big: true
+    small_stuck_time: 0.8
     static_omega: 0.12
     max_reproj_omega: 8.0
     yaw_offset_deg: 0.0

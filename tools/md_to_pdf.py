@@ -50,6 +50,15 @@ def cjk_len(text):
 
 
 def wrap(text, max_units):
+    """按字符宽度把一段文本折成多行。
+
+    Args:
+        text: 输入文本（可含中文）。
+        max_units: 每行允许的“字符宽度”单位（CJK 记 1.0，ASCII 记 0.55）。
+
+    Returns:
+        折行后的字符串列表。
+    """
     lines = []
     cur = ""
     cur_w = 0.0
@@ -75,11 +84,28 @@ def wrap(text, max_units):
 
 
 def units_for(size, weight="normal"):
+    """计算给定字号下一行可容纳的字符宽度单位。
+
+    Args:
+        size: 字号（pt）。
+        weight: 字重（当前仅作占位，保持接口稳定）。
+
+    Returns:
+        可用宽度（pt）除以单字宽度（约 size*0.95）。
+    """
     # 可用宽度（pt）/ 单字宽度（约 size*0.95）
     return USABLE_W * 72.0 / (size * 0.95)
 
 
 def clean_inline(text):
+    """去掉 Markdown 行内标记（粗体、行内代码、链接）。
+
+    Args:
+        text: 单行 Markdown 文本。
+
+    Returns:
+        纯文本。
+    """
     text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
     text = re.sub(r"`(.+?)`", r"\1", text)
     text = re.sub(r"\[(.+?)\]\((.+?)\)", r"\1", text)
@@ -87,6 +113,14 @@ def clean_inline(text):
 
 
 def parse(md_text):
+    """把 Markdown 文本解析为可渲染的块列表。
+
+    Args:
+        md_text: Markdown 源文本。
+
+    Returns:
+        块列表，元素为 (kind, payload)；kind 见调用处。
+    """
     blocks = []
     lines = md_text.splitlines()
     i = 0
@@ -139,7 +173,17 @@ def parse(md_text):
 
 
 class PdfBuilder:
+    """简易 A4 PDF 排版器（基于 matplotlib，支持中文与图片）。
+
+    该类负责分页、文本段落、代码块、表格与图片的绘制。
+    """
+
     def __init__(self, path):
+        """打开 PDF 输出文件并创建首页。
+
+        Args:
+            path: 输出 PDF 路径。
+        """
         self.pdf = PdfPages(path)
         self.page = None
         self.y = 0.0
@@ -147,6 +191,7 @@ class PdfBuilder:
         self.new_page()
 
     def new_page(self):
+        """结束当前页并创建新页，重置绘制光标 y。"""
         if self.page is not None:
             self.pdf.savefig(self.page, bbox_inches=None)
             plt.close(self.page)
@@ -161,6 +206,11 @@ class PdfBuilder:
                        fontproperties=font_manager.FontProperties(fname=FONT_TTC))
 
     def ensure(self, h):
+        """确保当前页剩余高度足够；不足则自动换页。
+
+        Args:
+            h: 需要的垂直高度（英寸）。
+        """
         if self.y - h < MARGIN_Y:
             self.new_page()
 
@@ -180,6 +230,12 @@ class PdfBuilder:
         self.y -= after / 72.0
 
     def image(self, path, caption=""):
+        """插入一张图片（按可用宽度缩放），并可选添加图注。
+
+        Args:
+            path: 图片路径（相对路径按 Markdown 文件目录解析）。
+            caption: 图注文本。
+        """
         if not os.path.isabs(path):
             path = os.path.join(os.path.dirname(self.md_path), path)
         if not os.path.exists(path):
@@ -201,6 +257,7 @@ class PdfBuilder:
             self.text(caption, size=8.5, color="#555555", after=6)
 
     def close(self):
+        """结束最后一页并关闭 PDF 文件。"""
         if self.page is not None:
             self.pdf.savefig(self.page, bbox_inches=None)
             plt.close(self.page)
@@ -208,6 +265,12 @@ class PdfBuilder:
 
 
 def main(md_path, pdf_path):
+    """把 Markdown 技术报告渲染为 PDF。
+
+    Args:
+        md_path: 输入 Markdown 路径。
+        pdf_path: 输出 PDF 路径。
+    """
     with open(md_path, "r", encoding="utf-8") as f:
         blocks = parse(f.read())
     builder = PdfBuilder(pdf_path)

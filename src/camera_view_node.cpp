@@ -19,9 +19,19 @@
 namespace robomini_autoaim
 {
 
+/**
+ * @brief 相机实时显示/录制节点（考核题目 2）。
+ *
+ * 订阅 /camera/image_raw（原始画面）与 /autoaim/annotated（算法标注画面），
+ * 用 OpenCV 窗口实时显示；可选把标注画面录制成 mp4。
+ * 本节点只做显示/录制，不参与任何控制。
+ */
 class CameraViewNode : public rclcpp::Node
 {
 public:
+  /**
+   * @brief 构造节点：读取显示/录制参数、创建窗口与 VideoWriter、建立订阅。
+   */
   CameraViewNode() : rclcpp::Node("camera_view")
   {
     display_ = declare_parameter<bool>("display", true);
@@ -66,6 +76,9 @@ public:
                 recordPath_.empty() ? "(none)" : recordPath_.c_str());
   }
 
+  /**
+   * @brief 析构节点：释放录制文件、关闭 OpenCV 窗口。
+   */
   ~CameraViewNode() override
   {
     if (video_.isOpened()) {
@@ -77,6 +90,10 @@ public:
   }
 
 private:
+  /**
+   * @brief 原始相机画面回调：转换为 BGR 并显示。
+   * @param msg 原始图像消息
+   */
   void onRaw(const sensor_msgs::msg::Image::SharedPtr msg)
   {
     if (!display_ || !showRaw_) {
@@ -101,6 +118,10 @@ private:
     cv::waitKey(1);
   }
 
+  /**
+   * @brief 标注画面回调：显示，并按需写入录制文件。
+   * @param msg 标注图像消息
+   */
   void onAnnotated(const sensor_msgs::msg::Image::SharedPtr msg)
   {
     cv_bridge::CvImagePtr cvPtr;
@@ -167,6 +188,9 @@ private:
 
 }  // namespace robomini_autoaim
 
+/**
+ * @brief 节点入口：初始化 ROS、创建节点并 spin。
+ */
 int main(int argc, char **argv)
 {
   rclcpp::init(argc, argv);

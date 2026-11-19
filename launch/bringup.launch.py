@@ -19,6 +19,11 @@ from launch.substitutions import LaunchConfiguration
 
 
 def generate_launch_description():
+    """构造 bringup：调用官方 sim.launch.py，再启动本包 autoaim.launch.py。
+
+    返回：
+        LaunchDescription，包含官方仿真与自瞄节点。
+    """
     sim_share = get_package_share_directory("robomini_sim")
     our_share = get_package_share_directory("robomini_autoaim")
 

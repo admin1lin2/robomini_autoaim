@@ -10,6 +10,9 @@ namespace robomini_autoaim
 namespace
 {
 
+/**
+ * @brief 轻量并查集，用于按灯条中心距离聚类。
+ */
 struct UnionFind
 {
   std::vector<int> parent;
@@ -17,6 +20,11 @@ struct UnionFind
   {
     std::iota(parent.begin(), parent.end(), 0);
   }
+  /**
+   * @brief 查找根节点（路径压缩）。
+   * @param x 元素下标
+   * @return 根节点下标
+   */
   int find(int x)
   {
     while (parent[static_cast<size_t>(x)] != x) {
@@ -25,6 +33,11 @@ struct UnionFind
     }
     return x;
   }
+  /**
+   * @brief 合并两个集合。
+   * @param a 元素下标
+   * @param b 元素下标
+   */
   void unite(int a, int b)
   {
     a = find(a);
@@ -37,8 +50,22 @@ struct UnionFind
 
 }  // namespace
 
+/**
+ * @brief 构造检测器。
+ * @param cfg 检测参数
+ */
 LightDetector::LightDetector(const DetectorConfig &cfg) : cfg_(cfg) {}
 
+/**
+ * @brief 按灯色构造二值掩码。
+ *
+ * 直接用通道关系而不是 HSV：灯条是“本色 + 高亮 + 次通道偏大”，
+ * 例如蓝灯条 BGR≈(255,159,0)，场地蓝色标线≈(248,0,0)；
+ * 额外的 G-R>40 判据可稳定剔除场地标线及其抗锯齿边缘。
+ *
+ * @param bgr  输入 BGR 图像
+ * @param[out] mask 输出 8U 单通道掩码
+ */
 void LightDetector::buildMask(const cv::Mat &bgr, cv::Mat &mask) const
 {
   // 直接用通道关系分割，比 HSV 更抗曝光变化：
@@ -99,6 +126,16 @@ void LightDetector::buildMask(const cv::Mat &bgr, cv::Mat &mask) const
   cv::morphologyEx(mask, mask, cv::MORPH_OPEN, kernel);
 }
 
+/**
+ * @brief 检测一帧图像并输出靶聚类。
+ *
+ * 步骤：颜色掩码 -> 形态学开运算 -> 连通域/轮廓 -> 形状过滤 -> 并查集聚类
+ * -> pending/active 判定 -> 排序。
+ *
+ * @param bgr      输入 BGR 图像
+ * @param[out] clusters 靶聚类（pending 优先）
+ * @param[out] maskOut  可选调试掩码
+ */
 void LightDetector::detect(const cv::Mat &bgr, std::vector<TargetCluster> &clusters, cv::Mat *maskOut)
 {
   clusters.clear();
