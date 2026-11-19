@@ -151,15 +151,18 @@ public:
   }
 
 private:
+  /**
+   * @brief 一帧云台反馈样本（用于按图像曝光时刻查表）。
+   */
   struct GimbalSample
   {
-    double t = 0.0;
-    double yaw = 0.0;
-    double pitch = 0.0;
-    double yawVel = 0.0;
-    double pitchVel = 0.0;
-    bool imuValid = false;
-    uint16_t count = 0;
+    double t = 0.0;         ///< 接收时刻（仿真时间，s）
+    double yaw = 0.0;       ///< 偏航角（rad，优先由 IMU 四元数提取）
+    double pitch = 0.0;     ///< 俯仰角（rad，优先由 IMU 四元数提取）
+    double yawVel = 0.0;    ///< 偏航角速度（rad/s）
+    double pitchVel = 0.0;  ///< 俯仰角速度（rad/s）
+    bool imuValid = false;  ///< IMU 四元数是否有效
+    uint16_t count = 0;     ///< 累计发弹数
   };
 
   // ------------------------------------------------------------------ 参数
