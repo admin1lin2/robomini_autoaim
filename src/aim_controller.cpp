@@ -390,7 +390,7 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
 
   const bool useWorldAim = useStatic && poseGood;
   const bool holdStatic = useStatic && haveCmd_ && !useWorldAim &&
-                          std::hypot(eu, ev) < 120.0;
+                          std::hypot(eu, ev) < 60.0;
 
   AimSolution sol;
   sol.ok = true;
