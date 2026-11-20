@@ -135,12 +135,17 @@ R_pitch_optical = [1 0 0; 0 0 1; 0 -1 0]
 `autoaim_node` 在图像上绘制：
 
 * 灯条中心小圆点、靶中心十字、外接圆；
-* `PENDING`（绿色）/ `ACTIVE`（黄色）标签；
+* **每个靶的物体坐标系三轴**：X 切向（红）、Y 靶面法向（绿）、Z 径向（蓝），轴长 7 cm；
+  PENDING/ACTIVE 靶由位姿/旋转圆几何得到亮色轴；未点亮靶由“已检测靶极角 + 72° 间隔”
+  推出其余靶位，画暗色轴并标 `OFF`，因此画面中 5 个靶都有各自的坐标系；
+* `PENDING`（绿色）/ `ACTIVE`（黄色）/ `OFF`（灰色）标签；
 * 距离、极角、重投影误差、PnP 偏差；
 * 左上角 HUD：状态机、当前/目标云台角、瞄准偏差、弹道飞行时间、发弹/命中计数；
 * 右上角图例。
 
 ![PENDING 识别与位姿解算（静止靶，重投影 1.25 px，PnP 偏差 0.6 cm）](figures/detection_pending.png)
+
+![每个靶的物体坐标系三轴（X 红 / Y 绿 / Z 蓝）：PENDING、ACTIVE 为亮色，未点亮靶为暗色 + OFF](figures/target_frames.png)
 
 ![固定靶阶段同框：PENDING（4 根）与 ACTIVE（左右 2 根），左上角为状态/角度/弹道 HUD](figures/states_demo.png)
 

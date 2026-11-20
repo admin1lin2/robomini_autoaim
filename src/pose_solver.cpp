@@ -366,6 +366,7 @@ bool PoseSolver::solve(const TargetCluster &cluster, const Mat3 &Rcam, const Vec
     }
   }
 
+  out.frameValid = true;
   return true;
 }
 

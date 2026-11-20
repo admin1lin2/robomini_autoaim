@@ -42,6 +42,7 @@ struct TargetSolution
   Mat3 Rworld = Mat3::eye();           ///< 靶面->世界旋转（X 切向 / Y 法向 / Z 径向）
   Vec3 normal{0.0, 0.0, 0.0};          ///< 靶面外法向（世界）
   double reprojError = 0.0;            ///< 圆约束解算的灯条重投影 RMS（px）
+  bool frameValid = false;             ///< 是否已得到可用于绘制坐标系的靶面位姿
 
   bool pnpValid = false;               ///< PnP 是否成功
   Vec3 pnpCenterWorld{0.0, 0.0, 0.0};  ///< PnP 靶心世界坐标（m）

@@ -544,11 +544,27 @@ private:
           solutions.push_back(sol);
         }
       } else {
-        // 已激活靶只需灯效/位置用于命中确认与显示，不必做完整位姿解算
+        // 已激活靶：命中确认不需要完整位姿，但标注要画物体坐标系。
+        // 用“像素质心射线与旋转圆平面求交”得到该靶在圆上的极角，
+        // 再由规则几何得到靶面坐标系（X 切向 / Y 法向 / Z 径向），计算量很小。
         TargetSolution sol;
         sol.state = 2;
         sol.barCount = static_cast<int>(cluster.bars.size());
         sol.centerPx = cluster.center;
+        const Vec3 ray = mul(Rcam, Vec3((cluster.center.x - cam_.cx) / cam_.fx,
+                                        (cluster.center.y - cam_.cy) / cam_.fy, 1.0));
+        if (std::abs(ray[1]) > 1e-6) {
+          const double tHit = (geom_.runeHub[1] - pcam[1]) / ray[1];
+          if (tHit > 0.0) {
+            const Vec3 pHit = pcam + tHit * ray;
+            sol.theta = wrap2Pi(std::atan2(pHit[2] - geom_.runeHub[2],
+                                           pHit[0] - geom_.runeHub[0]));
+            sol.centerWorld = geom_.targetCenter(sol.theta);
+            sol.Rworld = geom_.targetFrame(sol.theta);
+            sol.normal = mul(sol.Rworld, Vec3(0.0, 1.0, 0.0));
+            sol.frameValid = true;
+          }
+        }
         solutions.push_back(sol);
       }
     }
@@ -627,6 +643,46 @@ private:
     (void)clusters;
     const int H = image.rows;
     const int W = image.cols;
+    const Mat3 Rcam = geom_.cameraRotation(fb.yaw, fb.pitch);
+    const Vec3 pcam = geom_.cameraPosition(fb.yaw, fb.pitch);
+
+    // 画一个靶的物体坐标系三轴：X 切向（红）、Y 靶面法向（绿）、Z 径向（蓝）。
+    // off=true 时用暗色表示未点亮靶；坐标轴长度 7 cm。
+    auto drawTargetFrame = [&](const Vec3 &center, const Mat3 &R,
+                               const cv::Scalar &labelColor, bool off) {
+      const double axisLen = 0.070;
+      const Vec3 axisWorld[3] = {
+          center + mul(R, Vec3(axisLen, 0.0, 0.0)),
+          center + mul(R, Vec3(0.0, axisLen, 0.0)),
+          center + mul(R, Vec3(0.0, 0.0, axisLen))};
+      const cv::Scalar axisColor[3] = {
+          off ? cv::Scalar(0, 0, 110) : cv::Scalar(0, 0, 255),      // X 红
+          off ? cv::Scalar(0, 110, 0) : cv::Scalar(0, 255, 0),      // Y 绿
+          off ? cv::Scalar(110, 0, 0) : cv::Scalar(255, 0, 0)};     // Z 蓝
+      const char *axisName[3] = {"X", "Y", "Z"};
+      const Vec3 oCam = mulT(Rcam, center - pcam);
+      if (oCam[2] <= 0.2) {
+        return;
+      }
+      const cv::Point2d o = cam_.project(oCam);
+      const cv::Point origin(static_cast<int>(o.x), static_cast<int>(o.y));
+      for (int k = 0; k < 3; ++k) {
+        const Vec3 pCam = mulT(Rcam, axisWorld[k] - pcam);
+        if (pCam[2] <= 0.2) {
+          continue;
+        }
+        const cv::Point2d p = cam_.project(pCam);
+        const cv::Point tip(static_cast<int>(p.x), static_cast<int>(p.y));
+        cv::line(image, origin, tip, axisColor[k], off ? 1 : 2, cv::LINE_AA);
+        cv::putText(image, axisName[k], tip + cv::Point(2, -2), cv::FONT_HERSHEY_SIMPLEX, 0.38,
+                    axisColor[k], 1, cv::LINE_AA);
+      }
+      cv::circle(image, origin, 2, cv::Scalar(255, 255, 255), -1, cv::LINE_AA);
+      if (off) {
+        cv::putText(image, "OFF", origin + cv::Point(-16, -14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+                    labelColor, 1, cv::LINE_AA);
+      }
+    };
 
     // 灯条与靶框
     for (const auto &sol : solutions) {
@@ -645,13 +701,18 @@ private:
       cv::putText(image, label, center + cv::Point(-radius, -radius - 8),
                   cv::FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv::LINE_AA);
 
+      // 该靶的物体坐标系三轴
+      if (sol.frameValid) {
+        drawTargetFrame(sol.centerWorld, sol.Rworld, color, false);
+      }
+
       char buf[160];
       if (sol.state == 1) {
         std::snprintf(buf, sizeof(buf), "d=%.2fm th=%.0fdeg err=%.1fpx",
                       length(sol.centerWorld - geom_.cameraPosition(fb.yaw, fb.pitch)),
                       sol.theta * kRad2Deg, sol.reprojError);
       } else {
-        std::snprintf(buf, sizeof(buf), "2 bars lit (no pose)");
+        std::snprintf(buf, sizeof(buf), "2 bars lit  frame=ring");
       }
       cv::putText(image, buf, center + cv::Point(-radius, radius + 20),
                   cv::FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv::LINE_AA);
@@ -664,10 +725,37 @@ private:
       }
     }
 
+    // 未点亮的靶：由已检测靶的极角 + 72° 间隔推出其余 5 个靶位，画暗色坐标系。
+    double baseTheta = 0.0;
+    bool haveBaseTheta = false;
+    for (const auto &sol : solutions) {
+      if (sol.frameValid) {
+        baseTheta = sol.theta;
+        haveBaseTheta = true;
+        if (sol.state == 1) {
+          break;
+        }
+      }
+    }
+    if (haveBaseTheta) {
+      for (int k = 0; k < 5; ++k) {
+        const double th = wrap2Pi(baseTheta + k * (2.0 * kPi / 5.0));
+        bool matched = false;
+        for (const auto &sol : solutions) {
+          if (sol.frameValid && std::abs(wrapPi(sol.theta - th)) < 0.12) {
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) {
+          drawTargetFrame(geom_.targetCenter(th), geom_.targetFrame(th),
+                          cv::Scalar(150, 150, 150), true);
+        }
+      }
+    }
+
     // 预测瞄准点（绿色空心圆）
     if (decision.hasTarget) {
-      const Mat3 Rcam = geom_.cameraRotation(fb.yaw, fb.pitch);
-      const Vec3 pcam = geom_.cameraPosition(fb.yaw, fb.pitch);
       const double tLead = decision.flightTime + aimParams_.latency + 0.0;
       const double thetaPred = wrap2Pi(decision.targetTheta + decision.omega * tLead);
       const Vec3 predWorld = geom_.targetCenter(thetaPred);
