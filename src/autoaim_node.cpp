@@ -649,6 +649,7 @@ private:
     // 画一个靶的物体坐标系三轴：X 切向（红）、Y 靶面法向（绿）、Z 径向（蓝）。
     // off=true 时用暗色表示未点亮靶；坐标轴长度 7 cm。
     auto drawTargetFrame = [&](const Vec3 &center, const Mat3 &R,
+                               const cv::Point2f &observedPx, bool hasObserved,
                                const cv::Scalar &labelColor, bool off) {
       const double axisLen = 0.070;
       const Vec3 axisWorld[3] = {
@@ -664,15 +665,22 @@ private:
       if (oCam[2] <= 0.2) {
         return;
       }
-      const cv::Point2d o = cam_.project(oCam);
-      const cv::Point origin(static_cast<int>(o.x), static_cast<int>(o.y));
+      const cv::Point2d posePx = cam_.project(oCam);
+      // 原点始终画在标靶中心（观测到的靶中心像素）；坐标轴方向仍取自位姿 R。
+      // 未点亮靶没有观测像素，则退回位姿中心投影（几何靶心）。
+      const cv::Point origin = hasObserved
+                                   ? cv::Point(static_cast<int>(observedPx.x),
+                                               static_cast<int>(observedPx.y))
+                                   : cv::Point(static_cast<int>(posePx.x),
+                                               static_cast<int>(posePx.y));
       for (int k = 0; k < 3; ++k) {
         const Vec3 pCam = mulT(Rcam, axisWorld[k] - pcam);
         if (pCam[2] <= 0.2) {
           continue;
         }
         const cv::Point2d p = cam_.project(pCam);
-        const cv::Point tip(static_cast<int>(p.x), static_cast<int>(p.y));
+        const cv::Point tip(origin.x + static_cast<int>(p.x - posePx.x),
+                            origin.y + static_cast<int>(p.y - posePx.y));
         cv::line(image, origin, tip, axisColor[k], off ? 1 : 2, cv::LINE_AA);
         cv::putText(image, axisName[k], tip + cv::Point(2, -2), cv::FONT_HERSHEY_SIMPLEX, 0.38,
                     axisColor[k], 1, cv::LINE_AA);
@@ -703,7 +711,7 @@ private:
 
       // 该靶的物体坐标系三轴
       if (sol.frameValid) {
-        drawTargetFrame(sol.centerWorld, sol.Rworld, color, false);
+        drawTargetFrame(sol.centerWorld, sol.Rworld, sol.centerPx, true, color, false);
       }
 
       char buf[160];
@@ -748,8 +756,8 @@ private:
           }
         }
         if (!matched) {
-          drawTargetFrame(geom_.targetCenter(th), geom_.targetFrame(th),
-                          cv::Scalar(150, 150, 150), true);
+          drawTargetFrame(geom_.targetCenter(th), geom_.targetFrame(th), cv::Point2f(),
+                          false, cv::Scalar(150, 150, 150), true);
         }
       }
     }
