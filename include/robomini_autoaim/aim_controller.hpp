@@ -273,6 +273,12 @@ private:
   bool omegaValid_ = false;        ///< 角速度估计是否有效
   double lastOmegaT_ = -1.0;       ///< 最近一次角速度更新的时刻（s）
 
+  // ---- 靶世界位置/速度的稳定估计（避免云台晃动经位姿反馈到预测点） ----
+  bool haveThetaEst_ = false;      ///< 是否已初始化稳定极角估计
+  double thetaEst_ = 0.0;          ///< 稳定极角估计（rad，按角速度外推，缓慢修正）
+  double omegaEst_ = 0.0;          ///< 稳定角速度估计（rad/s）
+  double thetaEstT_ = 0.0;         ///< 稳定极角估计的更新时间（s）
+
   // ---- 当前靶射击管理 ----
   double targetStartT_ = 0.0;      ///< 当前靶首次被看到的时刻（s）
   int alignedFrames_ = 0;          ///< 连续满足开火条件的帧数

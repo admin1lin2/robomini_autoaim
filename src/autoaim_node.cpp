@@ -646,6 +646,23 @@ private:
     const Mat3 Rcam = geom_.cameraRotation(fb.yaw, fb.pitch);
     const Vec3 pcam = geom_.cameraPosition(fb.yaw, fb.pitch);
 
+    // 5 个靶在旋转圆上等间隔 72°；用“稳定极角”作基准，避免逐帧位姿抖动。
+    double baseTheta = decision.hasTarget ? decision.targetTheta : 0.0;
+    bool haveBaseTheta = decision.hasTarget;
+    if (!haveBaseTheta) {
+      for (const auto &sol : solutions) {
+        if (sol.frameValid) {
+          baseTheta = sol.theta;
+          haveBaseTheta = true;
+          break;
+        }
+      }
+    }
+    const double kStep = 2.0 * kPi / 5.0;
+    auto snapTheta = [&](double th) {
+      return wrap2Pi(baseTheta + std::round(angleDiff(th, baseTheta) / kStep) * kStep);
+    };
+
     // 画一个靶的物体坐标系三轴：X 切向（红）、Y 靶面法向（绿）、Z 径向（蓝）。
     // off=true 时用暗色表示未点亮靶；坐标轴长度 7 cm。
     auto drawTargetFrame = [&](const Vec3 &center, const Mat3 &R,
@@ -711,7 +728,9 @@ private:
 
       // 该靶的物体坐标系三轴
       if (sol.frameValid) {
-        drawTargetFrame(sol.centerWorld, sol.Rworld, sol.centerPx, true, color, false);
+        const double thetaAxes = (sol.state == 1) ? baseTheta : snapTheta(sol.theta);
+        drawTargetFrame(geom_.targetCenter(thetaAxes), geom_.targetFrame(thetaAxes),
+                        sol.centerPx, true, color, false);
       }
 
       char buf[160];
@@ -733,24 +752,17 @@ private:
       }
     }
 
-    // 未点亮的靶：由已检测靶的极角 + 72° 间隔推出其余 5 个靶位，画暗色坐标系。
-    double baseTheta = 0.0;
-    bool haveBaseTheta = false;
-    for (const auto &sol : solutions) {
-      if (sol.frameValid) {
-        baseTheta = sol.theta;
-        haveBaseTheta = true;
-        if (sol.state == 1) {
-          break;
-        }
-      }
-    }
+    // 未点亮的靶：由稳定基准极角 + 72° 间隔推出其余靶位，画暗色坐标系。
     if (haveBaseTheta) {
       for (int k = 0; k < 5; ++k) {
-        const double th = wrap2Pi(baseTheta + k * (2.0 * kPi / 5.0));
+        const double th = wrap2Pi(baseTheta + k * kStep);
         bool matched = false;
         for (const auto &sol : solutions) {
-          if (sol.frameValid && std::abs(wrapPi(sol.theta - th)) < 0.12) {
+          if (!sol.frameValid) {
+            continue;
+          }
+          const double solTheta = (sol.state == 1) ? baseTheta : snapTheta(sol.theta);
+          if (std::abs(angleDiff(solTheta, th)) < 0.12) {
             matched = true;
             break;
           }
@@ -767,7 +779,11 @@ private:
       const double tLead = decision.flightTime + aimParams_.latency + 0.0;
       const double thetaPred = wrap2Pi(decision.targetTheta + decision.omega * tLead);
       const Vec3 predWorld = geom_.targetCenter(thetaPred);
-      const Vec3 pc = mulT(Rcam, predWorld - pcam);
+      // 预测瞄准点按“云台指令角（整形后的平滑指令）”投影，而不是按实际云台角：
+      // 这样它不会跟着云台抖动而抖，显示的是瞄准应该指向的位置。
+      const Mat3 Rcmd = geom_.cameraRotation(decision.yaw, decision.pitch);
+      const Vec3 pcmd = geom_.cameraPosition(decision.yaw, decision.pitch);
+      const Vec3 pc = mulT(Rcmd, predWorld - pcmd);
       if (pc[2] > 0.2) {
         const cv::Point2d uv = cam_.project(pc);
         if (uv.x > -50 && uv.x < W + 50 && uv.y > -50 && uv.y < H + 50) {

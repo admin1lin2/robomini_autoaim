@@ -42,6 +42,10 @@ void AimController::reset()
   omega_ = 0.0;
   omegaValid_ = false;
   lastOmegaT_ = -1.0;
+  haveThetaEst_ = false;
+  thetaEst_ = 0.0;
+  omegaEst_ = 0.0;
+  thetaEstT_ = 0.0;
   targetStartT_ = 0.0;
   alignedFrames_ = 0;
   shotsTarget_ = 0;
@@ -264,6 +268,7 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
       cmdYawRate_ = 0.0;
       cmdPitchRate_ = 0.0;
       hitLatched_ = false;
+      haveThetaEst_ = false;
       targetStartT_ = t;
       // 保留上次角速度（同一机关），过久则清零
       if (lastOmegaT_ < 0.0 || t - lastOmegaT_ > 0.8) {
@@ -288,16 +293,35 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   }
 
   const bool poseGood = poseGoodNow;
-  // 角速度的有效性用“最近一次可信更新”，而不是当前帧是否可信：
-  // 运动靶短暂掉帧时仍保持 moving 模式与提前量，避免误判为静止靶而保持指令。
-  const bool omegaRecent = omegaValid_ && lastOmegaT_ >= 0.0 && (t - lastOmegaT_ < 0.6);
-  const double omegaUse = (omegaRecent && std::abs(omega_) > params_.staticOmega) ? omega_ : 0.0;
-  const bool movingMode = (omegaUse != 0.0);
-  const bool useStatic = !movingMode;
-  out.omega = omegaUse;
-
   // 静止靶“停稳”判据：云台关节角速度足够小
   const bool movingStatic = std::abs(gimbal.yawVel) > 0.12 || std::abs(gimbal.pitchVel) > 0.12;
+
+  // 目标世界极角/角速度的稳定估计：
+  //   * 平时按角速度外推，不直接跟随每帧位姿 theta（云台晃动时位姿会抖）；
+  //   * 只有“位姿可信 + 云台停稳”时才用 15% 的慢修正回拉，避免把抖动引入预测点。
+  const bool omegaRecent = omegaValid_ && lastOmegaT_ >= 0.0 && (t - lastOmegaT_ < 0.6);
+  const double omegaRaw = (omegaRecent && std::abs(omega_) > params_.staticOmega) ? omega_ : 0.0;
+  if (!haveThetaEst_ || newTarget) {
+    thetaEst_ = pending->theta;
+    omegaEst_ = omegaRaw;
+    thetaEstT_ = t;
+    haveThetaEst_ = true;
+  } else {
+    thetaEst_ = wrap2Pi(thetaEst_ + omegaEst_ * (t - thetaEstT_));
+    thetaEstT_ = t;
+    if (poseGood && !movingStatic && std::abs(angleDiff(pending->theta, thetaEst_)) < 0.30) {
+      thetaEst_ = wrap2Pi(thetaEst_ + 0.15 * angleDiff(pending->theta, thetaEst_));
+    }
+    if (poseGood && !movingStatic && omegaValid_) {
+      omegaEst_ = 0.90 * omegaEst_ + 0.10 * omega_;
+    }
+  }
+  if (std::abs(omegaEst_ + kPi / 3.0) < 0.20) {
+    omegaEst_ = -kPi / 3.0;  // small 规则转速已知，吸附到该值
+  }
+  const bool movingMode = std::abs(omegaEst_) > params_.staticOmega;
+  const bool useStatic = !movingMode;
+  out.omega = omegaEst_;
 
   // ------------------------------------------------------------------
   // 5) 无目标：回到环中心姿态（2 s 后再小幅扫描）
@@ -338,18 +362,21 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   //   v_des = cy + fy * (dz + drop) / (R + dy)
   // 其中 dz = 相机相对枪口的高度差，dy = 枪口相对相机的纵向差，drop 为弹道下坠。
   const Vec3 pcam = geom_.cameraPosition(gimbal.yaw, gimbal.pitch);
-  const double range = clampd(length(pending->centerWorld - pcam), 1.2, 3.2);
+  // 当前瞄准用“位姿解算的靶心”（灯条拟合，比单看 theta 更准）；稳定 theta 只用于
+  // 预测点/提前量/标注，避免把位姿抖动反馈进云台。
+  const Vec3 targetCenterWorld = pending->centerWorld;
+  const double range = clampd(length(targetCenterWorld - pcam), 1.2, 3.2);
   rangeEma_ = 0.8 * rangeEma_ + 0.2 * range;
   const double rangeSmooth = clampd(rangeEma_, 1.4, 2.6);
 
-  const AimSolution worldSol = solveAim(geom_, pending->centerWorld, lastCmdYaw_, lastCmdPitch_,
+  const AimSolution worldSol = solveAim(geom_, targetCenterWorld, lastCmdYaw_, lastCmdPitch_,
                                         params_.yawOffsetDeg * kDeg2Rad,
                                         params_.pitchOffsetDeg * kDeg2Rad);
   double flightTime = worldSol.ok ? worldSol.flightTime : 0.16;
 
-  // 运动靶的俯仰提前量：按已知/估计角速度预测飞行时刻的目标位置（主要补偿 z 方向运动）
+  // 运动靶的俯仰提前量：按稳定角速度外推飞行时刻的目标位置（主要补偿 z 方向运动）
   const double tLeadWorld = clampd(imageAge, 0.0, 0.15) + params_.latency + flightTime;
-  const double thetaLeadWorld = wrap2Pi(pending->theta + omegaUse * tLeadWorld);
+  const double thetaLeadWorld = wrap2Pi(thetaEst_ + omegaEst_ * tLeadWorld);
   const AimSolution worldSolLead = solveAim(geom_, geom_.targetCenter(thetaLeadWorld),
                                             lastCmdYaw_, lastCmdPitch_,
                                             params_.yawOffsetDeg * kDeg2Rad,
@@ -383,10 +410,21 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   havePrevSol_ = true;
 
   const double tLead = flightTime;
-  // 提前量：用平滑后的目标角速度外推，避免原始云台反馈速度的抖动
-  const bool leadActive = params_.lead && std::hypot(eu, ev) < 80.0;
-  const double leadYaw = leadActive ? clampd(cmdYawRate_, -2.0, 2.0) * tLead : 0.0;
-  const double leadPitch = leadActive ? clampd(cmdPitchRate_, -2.0, 2.0) * tLead : 0.0;
+  // 提前量只来自“目标自身的世界速度”，不使用云台反馈/解算角差分，
+  // 因此云台晃动不会通过提前量再反馈回云台。
+  const bool leadActive = params_.lead && movingMode && std::hypot(eu, ev) < 80.0;
+  double leadYaw = 0.0;
+  if (leadActive) {
+    const Vec3 targetVel(omegaEst_ * (-std::sin(thetaEst_)), 0.0,
+                         omegaEst_ * std::cos(thetaEst_));
+    const Vec3 rel = targetCenterWorld - pcam;
+    const double rangeH = std::max(0.8, std::hypot(rel[0], rel[1]));
+    const double yawTangentX = -std::cos(gimbal.yaw);
+    const double yawTangentY = -std::sin(gimbal.yaw);
+    const double bearingRate = (targetVel[0] * yawTangentX + targetVel[1] * yawTangentY) / rangeH;
+    leadYaw = clampd(bearingRate * tLead, -0.05, 0.05);
+  }
+  const double leadPitch = 0.0;
 
   const bool useWorldAim = useStatic && poseGood;
   const bool holdStatic = useStatic && haveCmd_ && !useWorldAim &&
@@ -422,7 +460,7 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   }
 
   out.target = *pending;
-  out.targetTheta = pending->theta;
+  out.targetTheta = thetaEst_;
   out.eu = eu;
   out.ev = ev;
   out.vDes = vDes;
