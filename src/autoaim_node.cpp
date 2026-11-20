@@ -190,14 +190,14 @@ private:
     declare_parameter<double>("gravity", 9.8);
 
     declare_parameter<bool>("enable_fire", true);
-    declare_parameter<bool>("lead", false);
+    declare_parameter<bool>("lead", true);
     declare_parameter<double>("latency", 0.04);
-    declare_parameter<double>("fire_tolerance_deg", 1.2);
+    declare_parameter<double>("fire_tolerance_deg", 0.7);
     declare_parameter<double>("fire_tolerance_moving_deg", 2.2);
     declare_parameter<double>("max_cmd_rate", 1.2);
     declare_parameter<double>("max_cmd_rate_moving", 1.8);
-    declare_parameter<double>("fire_pixel_tolerance", 22.0);
-    declare_parameter<double>("fire_pixel_tolerance_moving", 65.0);
+    declare_parameter<double>("fire_pixel_tolerance", 15.0);
+    declare_parameter<double>("fire_pixel_tolerance_moving", 45.0);
     declare_parameter<double>("cmd_deadband_deg", 0.15);
     declare_parameter<double>("cmd_time_constant", 0.10);
     declare_parameter<double>("cmd_max_accel", 5.0);

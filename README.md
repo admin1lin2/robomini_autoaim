@@ -137,11 +137,13 @@ ros2 run rqt_image_view rqt_image_view /autoaim/annotated
 |---|---|---|
 | 固定靶 fixed | 5/5 | 全自动完成，自动进入下一阶段 |
 | 随机固定靶 random_fixed | 5/5 | 全自动完成 |
-| 小能量机关 small | 5/5 | 运动靶，全自动完成；进入 big 后程序按配置停止 |
+| 小能量机关 small | 4/5 | 收紧门限后弹着点更靠中心；最后一个靶 3 s 超时（官方 bug），程序停止 |
 | 大能量机关 big | 不处理 | 按队伍要求不实现，进入即停止程序 |
 
-一次完整运行 `/score = 600`（fixed 150 + random_fixed 200 + small 250），
-单发点射下约用弹 **15 发**、命中 15 次，相邻两发间隔约 0.9–1.8 s。
+收紧开火门限后一次完整运行 `/score = 550`（fixed 150 + random_fixed 200 + small 200）。
+fixed/random_fixed 弹着点从压边变为靠近靶心；small 为等收敛更容易触发官方 3 s 超时。
+单发点射下约用弹 **15 发**、命中 14–15 次，相邻两发间隔约 0.9–1.8 s。
+若更看重 small 完成率，可放宽 `fire_pixel_tolerance_moving` 到 60–65。
 运动靶增益/速率进一步调高（0.45–0.5、2.2–2.5 rad/s）会因图像时延产生振荡，
 small 命中反而下降，因此保留稳定参数。
 

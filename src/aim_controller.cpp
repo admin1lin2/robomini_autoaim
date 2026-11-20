@@ -454,7 +454,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
     const double errYaw = std::abs(wrapPi(gimbal.yaw - lastCmdYaw_));
     const double errPitch = std::abs(gimbal.pitch - lastCmdPitch_);
     aligned = gimbal.valid && poseGood && !movingStatic && trackFrames_ >= 5 &&
-              errYaw < tolStatic && errPitch < tolStatic;
+              errYaw < tolStatic && errPitch < tolStatic &&
+              pixelErr < params_.firePixelTolerance;
   } else {
     const double pixelTol = movingMode ? params_.firePixelToleranceMoving
                                        : params_.firePixelTolerance;

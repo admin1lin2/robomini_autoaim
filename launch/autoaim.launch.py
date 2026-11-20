@@ -83,7 +83,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("side", default_value="blue", description="blue / red"),
         DeclareLaunchArgument("fire", default_value="true", description="是否允许开火"),
-        DeclareLaunchArgument("lead", default_value="false", description="是否启用运动提前量"),
+        DeclareLaunchArgument("lead", default_value="true", description="是否启用运动提前量"),
         DeclareLaunchArgument("display", default_value="true", description="是否打开 OpenCV 实时窗口"),
         DeclareLaunchArgument("record", default_value="false", description="是否录制标注视频"),
         DeclareLaunchArgument("record_path", default_value="autoaim_demo.mp4",

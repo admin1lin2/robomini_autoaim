@@ -28,12 +28,12 @@ robomini_autoaim:
 
     # ---- 控制 ----
     enable_fire: true
-    lead: false              # 运动提前量（默认关闭以保证云台稳定；需要时可开）
+    lead: true               # 运动提前量（让弹丸落在标靶中心附近）
     latency: 0.04
-    fire_tolerance_deg: 1.2
+    fire_tolerance_deg: 0.7
     fire_tolerance_moving_deg: 2.2
-    fire_pixel_tolerance: 22.0
-    fire_pixel_tolerance_moving: 65.0
+    fire_pixel_tolerance: 15.0
+    fire_pixel_tolerance_moving: 45.0
     max_cmd_rate: 1.2
     max_cmd_rate_moving: 1.8
     # 云台指令整形：死区 + 一阶平滑 + 加速度限幅（抑制抖动）

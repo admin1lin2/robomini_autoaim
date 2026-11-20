@@ -40,22 +40,22 @@ struct AimParams
   bool enableFire = true;
 
   /// 是否启用运动提前量（用云台实测角速度补偿弹丸飞行时间内的目标位移）。
-  bool lead = false;
+  bool lead = true;
 
   /// 图像/处理/伺服额外延迟补偿（s）。
   double latency = 0.04;
 
   /// 静止靶：枪管实际角与指令角的允许偏差（deg）。
-  double fireToleranceDeg = 1.2;
+  double fireToleranceDeg = 0.7;
 
   /// 运动靶：枪管实际角与指令角的允许偏差（deg）。
   double fireToleranceMovingDeg = 2.2;
 
   /// 静止靶：目标偏离期望瞄准像素的容差（px）。
-  double firePixelTolerance = 22.0;
+  double firePixelTolerance = 15.0;
 
   /// 运动靶：目标偏离期望瞄准像素（扣除提前量残差）的容差（px）。
-  double firePixelToleranceMoving = 65.0;
+  double firePixelToleranceMoving = 45.0;
 
   /// 静止靶云台指令最大角速度（rad/s）。
   double maxCmdRate = 1.2;
