@@ -445,9 +445,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
     sol.flightTime = flightTime;
     sol.horizontalDistance = rangeSmooth;
   } else {
-    // 运动靶/位姿不可信：
-    //   yaw 用像素误差视觉伺服 + 平滑提前量；
-    //   pitch 优先用“预测目标位置 + 世界弹道”，避免垂直方向像素伺服的过冲。
+    // 运动靶：yaw 继续用像素伺服 + 目标速度提前量（small 跟踪主要靠它）；
+    // pitch 用“预测目标位置 + 世界弹道”，抑制垂直方向过冲。
     sol.yaw = clampd(yawAim + leadYaw, -geom_.yawLimit, geom_.yawLimit);
     if (movingMode && poseGood && worldSolLead.ok) {
       sol.pitch = clampd(worldSolLead.pitch - params_.pitchOffsetDeg * kDeg2Rad,
@@ -468,6 +467,7 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   out.leadPitch = leadPitch;
   out.distance = rangeSmooth;
   out.flightTime = flightTime;
+  out.predLead = 0.0;  // 绿色点显示“当前稳定靶心”，不再画到未来位置
   out.hasTarget = true;
 
   // ------------------------------------------------------------------

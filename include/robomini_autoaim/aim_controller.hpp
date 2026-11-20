@@ -149,6 +149,7 @@ struct AimDecision
   double leadPitch = 0.0;      ///< 俯仰提前量（rad）
   double distance = 0.0;       ///< 目标距离（m）
   double flightTime = 0.0;     ///< 弹丸飞行时间（s）
+  double predLead = 0.0;       ///< 预测点/瞄准使用的提前时间（s，含图像时延）
   double omega = 0.0;          ///< 目标角速度估计（rad/s）
   std::string state = "ACQUIRE";  ///< ACQUIRE / TRACK / FIRE
 

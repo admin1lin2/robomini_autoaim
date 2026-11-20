@@ -776,7 +776,9 @@ private:
 
     // 预测瞄准点（绿色空心圆）
     if (decision.hasTarget) {
-      const double tLead = decision.flightTime + aimParams_.latency + 0.0;
+      // 绿色预测点画在“当前稳定靶心”（按指令角投影），因此开火时它应与
+      // 云台指向的靶心一致，而不是跑到未来位置去。
+      const double tLead = decision.predLead;
       const double thetaPred = wrap2Pi(decision.targetTheta + decision.omega * tLead);
       const Vec3 predWorld = geom_.targetCenter(thetaPred);
       // 预测瞄准点按“云台指令角（整形后的平滑指令）”投影，而不是按实际云台角：
