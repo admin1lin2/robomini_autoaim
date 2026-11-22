@@ -325,7 +325,11 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   //   * 固定靶 theta 不随时间变化 -> 斜率≈0（低于 staticOmega 直接置 0，避免预测点漂移）；
   //   * 运动靶 theta 线性变化 -> 斜率即其角速度；
   //   * 窗口 0.6 s，位姿不可信的帧不进入采样，目标切换时清空历史。
-  if (poseGood && pending != nullptr) {
+  // 云台快速接近固定靶时，图像/云台时延会让位姿 theta 产生虚假变化，
+  // 回归会把它当成靶标角速度，导致预测点反向漂移。因此只有云台角速度
+  // 不太大（跟踪 small 时约 1 rad/s，快速接近时 >1.5 rad/s）的帧才进入回归。
+  const double gimbalSpeed = std::hypot(gimbal.yawVel, gimbal.pitchVel);
+  if (poseGood && pending != nullptr && gimbalSpeed < 1.2) {
     // 位姿 theta 偶尔会在 4 灯条对称性下翻转 ~π；这种跳变不能进入角速度回归，
     // 否则固定靶会被估出“明显角速度”。检测到大于 0.4 rad 的跳变就清空窗口。
     if (!thetaHist_.empty()) {
@@ -425,7 +429,7 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
       fixedCenterLp_ = pending->centerWorld;
       haveFixedCenter_ = true;
     } else {
-      const double alpha = dt / (0.20 + dt);
+      const double alpha = dt / (0.30 + dt);
       fixedCenterLp_ += (pending->centerWorld - fixedCenterLp_) * alpha;
     }
     impactWorld = fixedCenterLp_;
