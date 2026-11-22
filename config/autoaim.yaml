@@ -42,7 +42,8 @@ robomini_autoaim:
     cmd_max_accel: 5.0
     max_shots_per_target: 4
     single_shot: true        # 单发点射：每次只发 1 颗，冷却后再评估
-    shot_cooldown: 0.50      # 点射冷却（s），覆盖飞行+判定+视觉确认
+    shot_cooldown: 1.00      # 点射冷却（s），覆盖飞行+判定+视觉确认
+    fire_stable_frames: 10   # 实际描点连续稳定对准多少帧后才允许开火
     switch_guard: 2.7
     # 官方状态机在 small 4/5 时可能卡死：检测到后直接停止程序
     stop_on_small_stuck: true

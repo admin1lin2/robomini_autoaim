@@ -92,12 +92,17 @@ Vec3 LauncherGeometry::barrelDirection(double yaw, double pitch) const
  */
 Mat3 LauncherGeometry::targetFrame(double theta) const
 {
-  const Vec3 et(-std::sin(theta), 0.0, std::cos(theta));
-  const Vec3 n = outwardNormal();
-  const Vec3 z = et.cross(n);  // 蓝方: e_r；红方: -e_r（保持右手系）
-  return Mat3(et[0], n[0], z[0],
-              et[1], n[1], z[1],
-              et[2], n[2], z[2]);
+  // 约定（队伍要求）：
+  //   X 轴：靶心 -> 旋转圆心（径向向内），沿一对灯条；
+  //   Y 轴：沿另一对（切向）灯条；
+  //   Z 轴：垂直靶面指向云台（外法向）。
+  // 三者满足 X × Y = Z（右手系）。
+  const Vec3 xAxis(-std::cos(theta), 0.0, -std::sin(theta));  // 指向圆心
+  const Vec3 zAxis = outwardNormal();                          // 指向云台
+  const Vec3 yAxis = zAxis.cross(xAxis);                       // 切向
+  return Mat3(xAxis[0], yAxis[0], zAxis[0],
+              xAxis[1], yAxis[1], zAxis[1],
+              xAxis[2], yAxis[2], zAxis[2]);
 }
 
 /**

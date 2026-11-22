@@ -203,7 +203,8 @@ private:
     declare_parameter<double>("cmd_max_accel", 5.0);
     declare_parameter<int>("max_shots_per_target", 4);
     declare_parameter<bool>("single_shot", true);
-    declare_parameter<double>("shot_cooldown", 0.50);
+    declare_parameter<double>("shot_cooldown", 1.00);
+    declare_parameter<int>("fire_stable_frames", 10);
     declare_parameter<double>("switch_guard", 2.7);
     declare_parameter<bool>("stop_on_small_stuck", true);
     declare_parameter<bool>("stop_on_big", true);
@@ -287,6 +288,8 @@ private:
     aimParams_.maxShotsPerTarget = static_cast<int>(get_parameter("max_shots_per_target").as_int());
     aimParams_.singleShot = get_parameter("single_shot").as_bool();
     aimParams_.shotCooldown = get_parameter("shot_cooldown").as_double();
+    aimParams_.fireStableFrames =
+        static_cast<int>(get_parameter("fire_stable_frames").as_int());
     aimParams_.switchGuard = get_parameter("switch_guard").as_double();
     aimParams_.staticOmega = get_parameter("static_omega").as_double();
     aimParams_.yawOffsetDeg = get_parameter("yaw_offset_deg").as_double();
@@ -584,8 +587,8 @@ private:
     cmd.pitch = decision.pitch;
     cmd.yaw_vel = decision.yawVel;
     cmd.pitch_vel = decision.pitchVel;
-    cmd.yaw_acc = 0.0;
-    cmd.pitch_acc = 0.0;
+    cmd.yaw_acc = decision.yawAcc;
+    cmd.pitch_acc = decision.pitchAcc;
     pubGimbal_->publish(cmd);
 
     // ---------------- 标注 ----------------
@@ -646,25 +649,8 @@ private:
     const Mat3 Rcam = geom_.cameraRotation(fb.yaw, fb.pitch);
     const Vec3 pcam = geom_.cameraPosition(fb.yaw, fb.pitch);
 
-    // 5 个靶在旋转圆上等间隔 72°；用“稳定极角”作基准，避免逐帧位姿抖动。
-    double baseTheta = decision.hasTarget ? decision.targetTheta : 0.0;
-    bool haveBaseTheta = decision.hasTarget;
-    if (!haveBaseTheta) {
-      for (const auto &sol : solutions) {
-        if (sol.frameValid) {
-          baseTheta = sol.theta;
-          haveBaseTheta = true;
-          break;
-        }
-      }
-    }
-    const double kStep = 2.0 * kPi / 5.0;
-    auto snapTheta = [&](double th) {
-      return wrap2Pi(baseTheta + std::round(angleDiff(th, baseTheta) / kStep) * kStep);
-    };
-
-    // 画一个靶的物体坐标系三轴：X 切向（红）、Y 靶面法向（绿）、Z 径向（蓝）。
-    // off=true 时用暗色表示未点亮靶；坐标轴长度 7 cm。
+    // 画一个靶的物体坐标系三轴：X 指向圆心（红）、Y 沿切向灯条（绿）、
+    // Z 垂直靶面指向云台（蓝）；坐标轴长度 7 cm。
     auto drawTargetFrame = [&](const Vec3 &center, const Mat3 &R,
                                const cv::Point2f &observedPx, bool hasObserved,
                                const cv::Scalar &labelColor, bool off) {
@@ -726,9 +712,9 @@ private:
       cv::putText(image, label, center + cv::Point(-radius, -radius - 8),
                   cv::FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv::LINE_AA);
 
-      // 该靶的物体坐标系三轴
-      if (sol.frameValid) {
-        const double thetaAxes = (sol.state == 1) ? baseTheta : snapTheta(sol.theta);
+      // 只给待激活靶画物体坐标系，其余靶不画
+      if (sol.state == 1 && sol.frameValid) {
+        const double thetaAxes = decision.hasTarget ? decision.targetTheta : sol.theta;
         drawTargetFrame(geom_.targetCenter(thetaAxes), geom_.targetFrame(thetaAxes),
                         sol.centerPx, true, color, false);
       }
@@ -752,47 +738,23 @@ private:
       }
     }
 
-    // 未点亮的靶：由稳定基准极角 + 72° 间隔推出其余靶位，画暗色坐标系。
-    if (haveBaseTheta) {
-      for (int k = 0; k < 5; ++k) {
-        const double th = wrap2Pi(baseTheta + k * kStep);
-        bool matched = false;
-        for (const auto &sol : solutions) {
-          if (!sol.frameValid) {
-            continue;
-          }
-          const double solTheta = (sol.state == 1) ? baseTheta : snapTheta(sol.theta);
-          if (std::abs(angleDiff(solTheta, th)) < 0.12) {
-            matched = true;
-            break;
-          }
-        }
-        if (!matched) {
-          drawTargetFrame(geom_.targetCenter(th), geom_.targetFrame(th), cv::Point2f(),
-                          false, cv::Scalar(150, 150, 150), true);
-        }
-      }
-    }
-
-    // 预测瞄准点（绿色空心圆）
+    // 预测落点（橙）与实际描点（青）；两点之间的连线就是当前瞄准误差。
     if (decision.hasTarget) {
-      // 绿色预测点画在“当前稳定靶心”（按指令角投影），因此开火时它应与
-      // 云台指向的靶心一致，而不是跑到未来位置去。
-      const double tLead = decision.predLead;
-      const double thetaPred = wrap2Pi(decision.targetTheta + decision.omega * tLead);
-      const Vec3 predWorld = geom_.targetCenter(thetaPred);
-      // 预测瞄准点按“云台指令角（整形后的平滑指令）”投影，而不是按实际云台角：
-      // 这样它不会跟着云台抖动而抖，显示的是瞄准应该指向的位置。
-      const Mat3 Rcmd = geom_.cameraRotation(decision.yaw, decision.pitch);
-      const Vec3 pcmd = geom_.cameraPosition(decision.yaw, decision.pitch);
-      const Vec3 pc = mulT(Rcmd, predWorld - pcmd);
-      if (pc[2] > 0.2) {
-        const cv::Point2d uv = cam_.project(pc);
-        if (uv.x > -50 && uv.x < W + 50 && uv.y > -50 && uv.y < H + 50) {
-          cv::circle(image, cv::Point(static_cast<int>(uv.x), static_cast<int>(uv.y)), 10,
-                     cv::Scalar(0, 255, 0), 1, cv::LINE_AA);
-        }
-      }
+      const cv::Point pred(static_cast<int>(std::lround(decision.predU)),
+                           static_cast<int>(std::lround(decision.predV)));
+      const cv::Point aim(static_cast<int>(std::lround(decision.aimU)),
+                          static_cast<int>(std::lround(decision.aimV)));
+      const cv::Scalar predColor(0, 140, 255);
+      const cv::Scalar aimColor(255, 255, 0);
+      cv::line(image, pred, aim, cv::Scalar(180, 180, 180), 1, cv::LINE_AA);
+      cv::circle(image, pred, 9, predColor, 2, cv::LINE_AA);
+      cv::drawMarker(image, pred, predColor, cv::MARKER_CROSS, 12, 2, cv::LINE_AA);
+      cv::circle(image, aim, 7, aimColor, 2, cv::LINE_AA);
+      cv::drawMarker(image, aim, aimColor, cv::MARKER_CROSS, 10, 1, cv::LINE_AA);
+      cv::putText(image, "PRED", pred + cv::Point(10, -10), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+                  predColor, 1, cv::LINE_AA);
+      cv::putText(image, "AIM", aim + cv::Point(10, 16), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+                  aimColor, 1, cv::LINE_AA);
     }
 
     // 图像中心准星（枪管方向）

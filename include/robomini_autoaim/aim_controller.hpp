@@ -79,7 +79,10 @@ struct AimParams
   bool singleShot = true;
 
   /// 单发点射冷却时间（s）：覆盖弹丸飞行 + 裁判判定 + 视觉确认。
-  double shotCooldown = 0.50;
+  double shotCooldown = 1.00;
+
+  /// 连续稳定瞄准实际描点的帧数（达到后才允许开火）。
+  int fireStableFrames = 10;
 
   /// 待激活靶切换前停止开火的时间（s）。
   double switchGuard = 2.7;
@@ -151,6 +154,13 @@ struct AimDecision
   double flightTime = 0.0;     ///< 弹丸飞行时间（s）
   double predLead = 0.0;       ///< 预测点/瞄准使用的提前时间（s，含图像时延）
   double omega = 0.0;          ///< 目标角速度估计（rad/s）
+  double yawAcc = 0.0;         ///< 偏航角加速度（rad/s²）
+  double pitchAcc = 0.0;       ///< 俯仰角加速度（rad/s²）
+  double predU = 0.0;          ///< 预测落点像素 u
+  double predV = 0.0;          ///< 预测落点像素 v
+  double aimU = 0.0;           ///< 实际描点像素 u
+  double aimV = 0.0;           ///< 实际描点像素 v
+  int alignedFrames = 0;       ///< 已连续稳定对准的帧数
   std::string state = "ACQUIRE";  ///< ACQUIRE / TRACK / FIRE
 
   TargetSolution target;       ///< 本帧选中的待激活靶位姿结果（调试用）
@@ -215,7 +225,8 @@ public:
                      double t,
                      double dt,
                      double imageAge,
-                     const GimbalFeedback &gimbal);
+                     const GimbalFeedback &gimbal
+                    );
 
   /**
    * @brief 复位全部内部状态（切换场地/重开一局时调用）。
@@ -309,6 +320,13 @@ private:
   double rangeEma_ = 1.95;         ///< 目标距离的滑动平均（m）
   double lastHitTheta_ = 100.0;    ///< 最近一次命中的极角（去重）
   double lastShotCmdT_ = -1.0;     ///< 最近一次下发开火指令的时刻（s）
+
+  // ---- 直接描点控制（预测落点 -> 实际描点 -> 云台相对角） ----
+  bool haveSet_ = false;           ///< 是否有上一帧描点指令
+  double lastYawSet_ = 0.0;        ///< 上一帧偏航描点指令（rad）
+  double lastPitchSet_ = 0.0;      ///< 上一帧俯仰描点指令（rad）
+  double lastYawVel_ = 0.0;        ///< 上一帧偏航角速度（rad/s）
+  double lastPitchVel_ = 0.0;      ///< 上一帧俯仰角速度（rad/s）
 };
 
 }  // namespace robomini_autoaim

@@ -42,6 +42,7 @@ target_include_directories(robomini_autoaim_core PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 target_link_libraries(robomini_autoaim_core PUBLIC ${OpenCV_LIBS})
+target_link_libraries(robomini_autoaim_core PRIVATE rclcpp::rclcpp)
 
 # ---------------------------------------------------------------------------
 # 自瞄主节点
