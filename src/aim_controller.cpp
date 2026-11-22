@@ -234,7 +234,10 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   // ------------------------------------------------------------------
   // 4) 目标切换检测 + 角速度估计
   // ------------------------------------------------------------------
-  const bool poseGoodNow = (pending != nullptr) && pending->reprojError < params_.maxReprojOmega;
+  // 待激活靶必须 4 根灯条完整且重投影可信，位姿才可用于更新 theta/omega/开火；
+  // 部分遮挡帧只保留上一帧的稳定估计，等灯条恢复后再重新用完整位姿修正。
+  const bool poseGoodNow = (pending != nullptr) && pending->barCount >= 4 &&
+                           pending->reprojError < params_.maxReprojOmega;
   bool newTarget = false;
   if (pending != nullptr) {
     const double theta = pending->theta;
@@ -521,7 +524,7 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   const double pixelTol = movingMode ? params_.firePixelToleranceMoving
                                      : params_.firePixelTolerance;
   ++trackFrames_;
-  const bool aligned = gimbal.valid && trackFrames_ >= 5 && pixelErr < pixelTol;
+  const bool aligned = gimbal.valid && poseGood && trackFrames_ >= 5 && pixelErr < pixelTol;
   if (aligned) {
     ++alignedFrames_;
   } else {

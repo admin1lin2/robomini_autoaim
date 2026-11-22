@@ -534,16 +534,28 @@ private:
     for (const auto &cluster : clusters) {
       if (cluster.state == 1) {
         TargetSolution sol;
+        // 只有“当前帧 4 根灯条完整 + 同一目标 + 上一帧也是完整解”时才用 theta 先验。
+        // 部分遮挡（3 根及以下）时位姿本身不可信，不能让它污染 lastTheta_，
+        // 否则遮挡恢复后局部搜索仍会被带进错误极小值。
+        const bool fullBars = cluster.bars.size() >= 4;
+        const bool sameTarget = haveLastPendingCenter_ &&
+            std::hypot(cluster.center.x - lastPendingCenter_.x,
+                       cluster.center.y - lastPendingCenter_.y) < 120.0;
         double hint = -1.0;
         double hintRange = 0.0;
-        if (lastThetaT_ > 0.0 && tImage - lastThetaT_ < 0.4 && lastPoseGood_) {
+        if (fullBars && sameTarget && lastThetaT_ > 0.0 &&
+            tImage - lastThetaT_ < 0.4 && lastPoseGood_) {
           hint = lastTheta_;
           hintRange = 0.35;
         }
         if (poseSolver_->solve(cluster, Rcam, pcam, sol, hint, hintRange)) {
-          lastTheta_ = sol.theta;
-          lastThetaT_ = tImage;
-          lastPoseGood_ = sol.reprojError < 12.0;
+          if (fullBars) {
+            lastTheta_ = sol.theta;
+            lastThetaT_ = tImage;
+            lastPoseGood_ = sol.reprojError < 12.0;
+            lastPendingCenter_ = cluster.center;
+            haveLastPendingCenter_ = true;
+          }
           solutions.push_back(sol);
         }
       } else {
@@ -713,7 +725,7 @@ private:
                   cv::FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv::LINE_AA);
 
       // 只给待激活靶画物体坐标系，其余靶不画
-      if (sol.state == 1 && sol.frameValid) {
+      if (sol.state == 1 && sol.frameValid && sol.barCount >= 4) {
         const double thetaAxes = decision.hasTarget ? decision.targetTheta : sol.theta;
         drawTargetFrame(geom_.targetCenter(thetaAxes), geom_.targetFrame(thetaAxes),
                         sol.centerPx, true, color, false);
@@ -985,6 +997,8 @@ private:
   double lastTheta_ = 0.0;
   double lastThetaT_ = -1.0;
   bool lastPoseGood_ = false;
+  cv::Point2f lastPendingCenter_{0.0f, 0.0f};
+  bool haveLastPendingCenter_ = false;
   double lastImageT_ = -1.0;
   double lastLogT_ = 0.0;
   double lastProcessMs_ = 0.0;
