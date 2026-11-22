@@ -68,7 +68,7 @@ robomini_autoaim:
     max_cluster_span: 150.0
 
     gimbal_state_delay: -0.06
-    pose_gimbal_tau: 0.08    # 位姿解算相机角的低通时间常数（抑制云台抖动）
+    pose_gimbal_tau: 0.10    # 位姿解算相机角的低通时间常数（抑制云台抖动）
     publish_debug_mask: false
     annotated_every_n: 2
     fps_log_period: 5.0
