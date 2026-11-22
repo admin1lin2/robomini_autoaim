@@ -308,8 +308,28 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   // 目标世界极角/角速度的稳定估计：
   //   * 平时按角速度外推，不直接跟随每帧位姿 theta（云台晃动时位姿会抖）；
   //   * 只有“位姿可信 + 云台停稳”时才用 15% 的慢修正回拉，避免把抖动引入预测点。
+  // 用“观测到的靶中心像素 + 当前相机”与旋转圆平面求交，得到不依赖位姿 theta 的
+  // 目标极角 thetaPixel。位姿 theta 在云台运动时会因图像/云台时延产生假变化，
+  // 而像素质心是图像里直接观测到的，不会随云台姿态解算而假跳。
+  double thetaPixel = (pending != nullptr) ? pending->theta : 0.0;
+  if (pending != nullptr) {
+    const Mat3 Rnow = geom_.cameraRotation(gimbal.yaw, gimbal.pitch);
+    const Vec3 pnow = geom_.cameraPosition(gimbal.yaw, gimbal.pitch);
+    const Vec3 rayCam((pending->centerPx.x - cam_.cx) / cam_.fx,
+                      (pending->centerPx.y - cam_.cy) / cam_.fy, 1.0);
+    const Vec3 ray = mul(Rnow, rayCam);
+    if (std::abs(ray[1]) > 1e-6) {
+      const double tHit = (geom_.runeHub[1] - pnow[1]) / ray[1];
+      if (tHit > 0.0) {
+        const Vec3 pHit = pnow + ray * tHit;
+        thetaPixel = wrap2Pi(std::atan2(pHit[2] - geom_.runeHub[2],
+                                        pHit[0] - geom_.runeHub[0]));
+      }
+    }
+  }
+
   if (!haveThetaEst_ || newTarget) {
-    thetaEst_ = (pending != nullptr) ? pending->theta : 0.0;
+    thetaEst_ = thetaPixel;
     omegaEst_ = 0.0;
     thetaEstT_ = t;
     thetaHist_.clear();
@@ -317,8 +337,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   } else {
     thetaEst_ = wrap2Pi(thetaEst_ + omegaEst_ * (t - thetaEstT_));
     thetaEstT_ = t;
-    if (poseGood && !movingStatic && std::abs(angleDiff(pending->theta, thetaEst_)) < 0.30) {
-      thetaEst_ = wrap2Pi(thetaEst_ + 0.15 * angleDiff(pending->theta, thetaEst_));
+    if (poseGood && !movingStatic && std::abs(angleDiff(thetaPixel, thetaEst_)) < 0.30) {
+      thetaEst_ = wrap2Pi(thetaEst_ + 0.15 * angleDiff(thetaPixel, thetaEst_));
     }
   }
   // 角速度完全由“靶标位置（位姿 theta）随时间的采样”回归得到，不写死任何转速：
@@ -333,13 +353,13 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
     // 位姿 theta 偶尔会在 4 灯条对称性下翻转 ~π；这种跳变不能进入角速度回归，
     // 否则固定靶会被估出“明显角速度”。检测到大于 0.4 rad 的跳变就清空窗口。
     if (!thetaHist_.empty()) {
-      const double jump = angleDiff(pending->theta, thetaHist_.back().second);
+      const double jump = angleDiff(thetaPixel, thetaHist_.back().second);
       if (std::abs(jump) > 0.4) {
         thetaHist_.clear();
         omegaEst_ = 0.0;
       }
     }
-    thetaHist_.emplace_back(t, pending->theta);
+    thetaHist_.emplace_back(t, thetaPixel);
     while (!thetaHist_.empty() && t - thetaHist_.front().first > 0.6) {
       thetaHist_.pop_front();
     }
