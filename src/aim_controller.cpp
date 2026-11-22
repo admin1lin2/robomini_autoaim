@@ -411,7 +411,13 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
                                         params_.pitchOffsetDeg * kDeg2Rad);
   const double flightTime = aimAtNow.ok ? aimAtNow.flightTime : 0.16;
   const double tImpact = clampd(imageAge, 0.0, 0.15) + params_.latency + flightTime;
-  const double thetaImpact = wrap2Pi(thetaEst_ + omegaEst_ * tImpact);
+  // small（运动靶）：以“本帧位姿 theta”为基准叠加 ω*t，预测点才会落在靶标前方；
+  // 若用滤波后的 thetaEst 做基准，其 ~0.2 rad 的滞后会抵消前馈，表现为预测点在靶后追。
+  // fixed（静止靶）：保持原 thetaEst 逻辑，不受本改动影响。
+  double thetaImpact = thetaEst_;
+  if (movingMode) {
+    thetaImpact = wrap2Pi(pending->theta + omegaEst_ * tImpact);
+  }
   const Vec3 impactWorld = geom_.targetCenter(thetaImpact);
 
   // 抛物线（低速平射解）反解：云台需要指向预测落点的目标 yaw/pitch。
