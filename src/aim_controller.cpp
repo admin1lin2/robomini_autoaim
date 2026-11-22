@@ -46,6 +46,8 @@ void AimController::reset()
   thetaEst_ = 0.0;
   omegaEst_ = 0.0;
   thetaEstT_ = 0.0;
+  thetaHist_.clear();
+  lastThetaRegressT_ = -1.0;
   targetStartT_ = 0.0;
   alignedFrames_ = 0;
   shotsTarget_ = 0;
@@ -269,6 +271,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
       cmdPitchRate_ = 0.0;
       hitLatched_ = false;
       haveThetaEst_ = false;
+      thetaHist_.clear();
+      lastThetaRegressT_ = -1.0;
       haveSet_ = false;
       targetStartT_ = t;
       // 保留上次角速度（同一机关），过久则清零
@@ -300,12 +304,11 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   // 目标世界极角/角速度的稳定估计：
   //   * 平时按角速度外推，不直接跟随每帧位姿 theta（云台晃动时位姿会抖）；
   //   * 只有“位姿可信 + 云台停稳”时才用 15% 的慢修正回拉，避免把抖动引入预测点。
-  const bool omegaRecent = omegaValid_ && lastOmegaT_ >= 0.0 && (t - lastOmegaT_ < 0.6);
-  const double omegaRaw = (omegaRecent && std::abs(omega_) > params_.staticOmega) ? omega_ : 0.0;
   if (!haveThetaEst_ || newTarget) {
     thetaEst_ = (pending != nullptr) ? pending->theta : 0.0;
-    omegaEst_ = omegaRaw;
+    omegaEst_ = 0.0;
     thetaEstT_ = t;
+    thetaHist_.clear();
     haveThetaEst_ = true;
   } else {
     thetaEst_ = wrap2Pi(thetaEst_ + omegaEst_ * (t - thetaEstT_));
@@ -313,12 +316,41 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
     if (poseGood && !movingStatic && std::abs(angleDiff(pending->theta, thetaEst_)) < 0.30) {
       thetaEst_ = wrap2Pi(thetaEst_ + 0.15 * angleDiff(pending->theta, thetaEst_));
     }
-    if (poseGood && !movingStatic && omegaValid_) {
-      omegaEst_ = 0.90 * omegaEst_ + 0.10 * omega_;
-    }
   }
-  if (std::abs(omegaEst_ + kPi / 3.0) < 0.20) {
-    omegaEst_ = -kPi / 3.0;  // small 规则转速已知，吸附到该值
+  // 角速度完全由“靶标位置（位姿 theta）随时间的采样”回归得到，不写死任何转速：
+  //   * 固定靶 theta 不随时间变化 -> 斜率≈0（低于 staticOmega 直接置 0，避免预测点漂移）；
+  //   * 运动靶 theta 线性变化 -> 斜率即其角速度；
+  //   * 窗口 0.6 s，位姿不可信的帧不进入采样，目标切换时清空历史。
+  if (poseGood && pending != nullptr) {
+    thetaHist_.emplace_back(t, pending->theta);
+    while (!thetaHist_.empty() && t - thetaHist_.front().first > 0.6) {
+      thetaHist_.pop_front();
+    }
+    if (thetaHist_.size() >= 6) {
+      const double theta0 = thetaHist_.front().second;
+      double sumT = 0.0, sumTh = 0.0, sumTT = 0.0, sumTTh = 0.0;
+      const double n = static_cast<double>(thetaHist_.size());
+      for (const auto &sample : thetaHist_) {
+        const double dt = sample.first - thetaHist_.front().first;
+        const double th = wrapPi(sample.second - theta0);
+        sumT += dt;
+        sumTh += th;
+        sumTT += dt * dt;
+        sumTTh += dt * th;
+      }
+      const double denom = n * sumTT - sumT * sumT;
+      if (std::abs(denom) > 1e-8) {
+        const double slope = (n * sumTTh - sumT * sumTh) / denom;
+        omegaEst_ = clampd(slope, -3.5, 3.5);
+        if (std::abs(omegaEst_) < params_.staticOmega) {
+          omegaEst_ = 0.0;  // 固定靶：位置不随时间变化，角速度估计为 0
+        }
+        lastThetaRegressT_ = t;
+      }
+    }
+    if (lastThetaRegressT_ < 0.0 || t - lastThetaRegressT_ > 0.6) {
+      omegaEst_ = 0.0;  // 长时间没有可靠回归 -> 退化为静止
+    }
   }
   const bool movingMode = std::abs(omegaEst_) > params_.staticOmega;
   const bool useStatic = !movingMode;

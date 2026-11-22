@@ -19,6 +19,8 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -290,6 +292,8 @@ private:
   double thetaEst_ = 0.0;          ///< 稳定极角估计（rad，按角速度外推，缓慢修正）
   double omegaEst_ = 0.0;          ///< 稳定角速度估计（rad/s）
   double thetaEstT_ = 0.0;         ///< 稳定极角估计的更新时间（s）
+  std::deque<std::pair<double, double>> thetaHist_;  ///< 位姿可信时的 (t, theta) 采样
+  double lastThetaRegressT_ = -1.0; ///< 上次角速度回归时刻
 
   // ---- 当前靶射击管理 ----
   double targetStartT_ = 0.0;      ///< 当前靶首次被看到的时刻（s）
