@@ -227,6 +227,7 @@ private:
 
     declare_parameter<bool>("publish_debug_mask", false);
     declare_parameter<double>("gimbal_state_delay", -0.06);
+    declare_parameter<double>("pose_gimbal_tau", 0.08);
     declare_parameter<int>("annotated_every_n", 2);
     declare_parameter<bool>("publish_annotated", true);
     declare_parameter<std::string>("record_path", "");
@@ -320,6 +321,7 @@ private:
       }
     }
     gimbalStateDelay_ = get_parameter("gimbal_state_delay").as_double();
+    poseGimbalTau_ = get_parameter("pose_gimbal_tau").as_double();
   }
 
   // ------------------------------------------------------------------ 回调
@@ -526,8 +528,21 @@ private:
     std::vector<TargetCluster> clusters;
     detector_->detect(image, clusters, publishDebugMask_ ? &debugMask_ : nullptr);
 
-    const Mat3 Rcam = geom_.cameraRotation(fb.yaw, fb.pitch);
-    const Vec3 pcam = geom_.cameraPosition(fb.yaw, fb.pitch);
+    // 位姿解算用的相机位姿先做低通：云台晃动时实际关节角高频抖动，
+    // 若直接用于反投影，解出的 theta/center 会跟着震。固定靶时云台静止，
+    // 低通不会改变结果；运动靶只抑制抖动，不引入额外超前/滞后逻辑。
+    const double lpDt = (lastImageT_ > 0.0) ? clampd(tImage - lastImageT_, 1e-3, 0.1) : 1.0 / 30.0;
+    if (!havePoseGimbalLp_) {
+      poseGimbalYawLp_ = fb.yaw;
+      poseGimbalPitchLp_ = fb.pitch;
+      havePoseGimbalLp_ = true;
+    } else {
+      const double alpha = lpDt / (std::max(1e-3, poseGimbalTau_) + lpDt);
+      poseGimbalYawLp_ = wrapPi(poseGimbalYawLp_ + alpha * wrapPi(fb.yaw - poseGimbalYawLp_));
+      poseGimbalPitchLp_ += alpha * (fb.pitch - poseGimbalPitchLp_);
+    }
+    const Mat3 Rcam = geom_.cameraRotation(poseGimbalYawLp_, poseGimbalPitchLp_);
+    const Vec3 pcam = geom_.cameraPosition(poseGimbalYawLp_, poseGimbalPitchLp_);
     lastCameraPos_ = pcam;
     std::vector<TargetSolution> solutions;
     solutions.reserve(clusters.size());
@@ -1001,6 +1016,10 @@ private:
   bool lastPoseGood_ = false;
   cv::Point2f lastPendingCenter_{0.0f, 0.0f};
   bool haveLastPendingCenter_ = false;
+  double poseGimbalTau_ = 0.08;
+  bool havePoseGimbalLp_ = false;
+  double poseGimbalYawLp_ = 0.0;
+  double poseGimbalPitchLp_ = 0.0;
   double lastImageT_ = -1.0;
   double lastLogT_ = 0.0;
   double lastProcessMs_ = 0.0;
