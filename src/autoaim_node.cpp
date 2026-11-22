@@ -744,17 +744,23 @@ private:
                            static_cast<int>(std::lround(decision.predV)));
       const cv::Point aim(static_cast<int>(std::lround(decision.aimU)),
                           static_cast<int>(std::lround(decision.aimV)));
+      const cv::Point expected(static_cast<int>(std::lround(decision.expU)),
+                               static_cast<int>(std::lround(decision.expV)));
       const cv::Scalar predColor(0, 140, 255);
       const cv::Scalar aimColor(255, 255, 0);
-      cv::line(image, pred, aim, cv::Scalar(180, 180, 180), 1, cv::LINE_AA);
+      const cv::Scalar expColor(0, 255, 255);
+      cv::line(image, pred, expected, cv::Scalar(180, 180, 180), 1, cv::LINE_AA);
       cv::circle(image, pred, 9, predColor, 2, cv::LINE_AA);
       cv::drawMarker(image, pred, predColor, cv::MARKER_CROSS, 12, 2, cv::LINE_AA);
       cv::circle(image, aim, 7, aimColor, 2, cv::LINE_AA);
       cv::drawMarker(image, aim, aimColor, cv::MARKER_CROSS, 10, 1, cv::LINE_AA);
+      cv::drawMarker(image, expected, expColor, cv::MARKER_TILTED_CROSS, 12, 2, cv::LINE_AA);
       cv::putText(image, "PRED", pred + cv::Point(10, -10), cv::FONT_HERSHEY_SIMPLEX, 0.45,
                   predColor, 1, cv::LINE_AA);
-      cv::putText(image, "AIM", aim + cv::Point(10, 16), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+      cv::putText(image, "CAM AXIS", aim + cv::Point(10, 16), cv::FONT_HERSHEY_SIMPLEX, 0.42,
                   aimColor, 1, cv::LINE_AA);
+      cv::putText(image, "LAND", expected + cv::Point(10, -10), cv::FONT_HERSHEY_SIMPLEX, 0.42,
+                  expColor, 1, cv::LINE_AA);
     }
 
     // 图像中心准星（枪管方向）

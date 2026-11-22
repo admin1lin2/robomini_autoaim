@@ -160,8 +160,10 @@ struct AimDecision
   double pitchAcc = 0.0;       ///< 俯仰角加速度（rad/s²）
   double predU = 0.0;          ///< 预测落点像素 u
   double predV = 0.0;          ///< 预测落点像素 v
-  double aimU = 0.0;           ///< 实际描点像素 u
-  double aimV = 0.0;           ///< 实际描点像素 v
+  double aimU = 0.0;           ///< 实际描点（相机光轴）像素 u
+  double aimV = 0.0;           ///< 实际描点（相机光轴）像素 v
+  double expU = 0.0;           ///< 目标 yaw/pitch 下的实际落点像素 u
+  double expV = 0.0;           ///< 目标 yaw/pitch 下的实际落点像素 v
   int alignedFrames = 0;       ///< 已连续稳定对准的帧数
   std::string state = "ACQUIRE";  ///< ACQUIRE / TRACK / FIRE
 

@@ -322,6 +322,15 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   //   * 运动靶 theta 线性变化 -> 斜率即其角速度；
   //   * 窗口 0.6 s，位姿不可信的帧不进入采样，目标切换时清空历史。
   if (poseGood && pending != nullptr) {
+    // 位姿 theta 偶尔会在 4 灯条对称性下翻转 ~π；这种跳变不能进入角速度回归，
+    // 否则固定靶会被估出“明显角速度”。检测到大于 0.4 rad 的跳变就清空窗口。
+    if (!thetaHist_.empty()) {
+      const double jump = angleDiff(pending->theta, thetaHist_.back().second);
+      if (std::abs(jump) > 0.4) {
+        thetaHist_.clear();
+        omegaEst_ = 0.0;
+      }
+    }
     thetaHist_.emplace_back(t, pending->theta);
     while (!thetaHist_.empty() && t - thetaHist_.front().first > 0.6) {
       thetaHist_.pop_front();
@@ -389,9 +398,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   }
 
   // ------------------------------------------------------------------
-  // 6) 预测落点 -> 相机实际描点 -> 相对云台 yaw/pitch/vel/acc
+  // 6) 预测落点 + 云台位置 -> 抛物线反解目标 yaw/pitch/vel/acc
   // ------------------------------------------------------------------
-  // 预测落点：靶心按已知/估计角速度外推到“弹丸到达时刻”（含图像时延/处理延迟/飞行时间）。
   const Vec3 pcam = geom_.cameraPosition(gimbal.yaw, gimbal.pitch);
   const Mat3 Rcam = geom_.cameraRotation(gimbal.yaw, gimbal.pitch);
   const AimSolution aimAtNow = solveAim(geom_, geom_.targetCenter(thetaEst_), gimbal.yaw,
@@ -402,6 +410,63 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   const double tImpact = clampd(imageAge, 0.0, 0.15) + params_.latency + flightTime;
   const double thetaImpact = wrap2Pi(thetaEst_ + omegaEst_ * tImpact);
   const Vec3 impactWorld = geom_.targetCenter(thetaImpact);
+
+  // 抛物线（低速平射解）反解：云台需要指向预测落点的目标 yaw/pitch。
+  const AimSolution aimImpact = solveAim(geom_, impactWorld, gimbal.yaw, gimbal.pitch,
+                                         params_.yawOffsetDeg * kDeg2Rad,
+                                         params_.pitchOffsetDeg * kDeg2Rad);
+  if (!aimImpact.ok) {
+    out.state = "TRACK";
+    out.hasTarget = true;
+    out.fire = false;
+    out.mode = 1;
+    out.target = *pending;
+    out.targetTheta = thetaEst_;
+    out.omega = omegaEst_;
+    return out;
+  }
+  const double yawSet = aimImpact.yaw;
+  const double pitchSet = aimImpact.pitch;
+
+  // 速度/加速度：把预测落点按目标世界速度前移 dt，再解一次抛物线，差分得到
+  // 目标 yaw/pitch 的角速度；角加速度由相邻帧角速度差分得到。
+  const Vec3 targetVel(omegaEst_ * (-std::sin(thetaEst_)), 0.0,
+                       omegaEst_ * std::cos(thetaEst_));
+  const AimSolution aimNext = solveAim(geom_, impactWorld + targetVel * dt,
+                                       gimbal.yaw, gimbal.pitch,
+                                       params_.yawOffsetDeg * kDeg2Rad,
+                                       params_.pitchOffsetDeg * kDeg2Rad);
+  double yawVel = 0.0;
+  double pitchVel = 0.0;
+  double yawAcc = 0.0;
+  double pitchAcc = 0.0;
+  if (aimNext.ok && dt > 1e-3) {
+    yawVel = clampd(wrapPi(aimNext.yaw - yawSet) / dt, -3.5, 3.5);
+    pitchVel = clampd((aimNext.pitch - pitchSet) / dt, -2.5, 2.5);
+    if (haveSet_) {
+      yawAcc = clampd((yawVel - lastYawVel_) / dt, -40.0, 40.0);
+      pitchAcc = clampd((pitchVel - lastPitchVel_) / dt, -40.0, 40.0);
+    }
+  }
+  lastYawVel_ = yawVel;
+  lastPitchVel_ = pitchVel;
+  haveSet_ = true;
+
+  // 实际描点 = 相机光轴（在目标 yaw/pitch 下）与靶面所在平面的交点。
+  // 它在图像上的位置就是相机光轴本身，即主点 (cx, cy)。
+  const Mat3 Rset = geom_.cameraRotation(yawSet, pitchSet);
+  const Vec3 pSet = geom_.cameraPosition(yawSet, pitchSet);
+  const Vec3 opticalAxis(Rset(0, 2), Rset(1, 2), Rset(2, 2));
+  const Mat3 Rtarget = geom_.targetFrame(thetaEst_);
+  const Vec3 planeNormal(Rtarget(0, 2), Rtarget(1, 2), Rtarget(2, 2));
+  const double denom = opticalAxis.dot(planeNormal);
+  Vec3 actualWorld = impactWorld;
+  if (std::abs(denom) > 1e-6) {
+    actualWorld = pSet + opticalAxis *
+        ((impactWorld - pSet).dot(planeNormal) / denom);
+  }
+  (void)actualWorld;  // 实际描点世界坐标（调试可扩展输出）
+
   const Vec3 impactCam = mulT(Rcam, impactWorld - pcam);
   if (impactCam[2] <= 0.2) {
     out.state = "TRACK";
@@ -413,48 +478,18 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
     out.omega = omegaEst_;
     return out;
   }
-
-  // 相机实际描点：预测落点投影到当前相机画面的像素
   const cv::Point2d predPx = cam_.project(impactCam);
-  const double range = clampd(length(impactWorld - pcam), 1.2, 3.2);
-  const double drop = 0.5 * geom_.gravity * flightTime * flightTime;
-  const double dz = geom_.cameraOffset[2] - geom_.muzzleOffset[2];
-  const double dy = geom_.muzzleOffset[1] - geom_.cameraOffset[1];
-  const double vDes = cam_.cy + cam_.fy * (dz + drop) / (range + dy);
+  // 实际落点：目标 yaw/pitch（抛物线解）下，预测落点会落在相机画面的哪个像素。
+  // 实际描点（相机光轴）永远是主点 (cx,cy)；开火判据用“当前预测像素 vs 实际落点像素”。
+  const Vec3 impactSetCam = mulT(Rset, impactWorld - pSet);
+  cv::Point2d expPx = predPx;
+  if (impactSetCam[2] > 0.2) {
+    expPx = cam_.project(impactSetCam);
+  }
   const double aimU = cam_.cx;
-  const double aimV = vDes;
-
-  // 实际描点相对云台的角误差（像素误差 -> 角度）；云台指令 = 当前角 + 该相对角
-  const double ex = predPx.x - aimU;
-  const double ey = predPx.y - aimV;
-  const double yawWant = clampd(gimbal.yaw - ex / cam_.fx, -geom_.yawLimit, geom_.yawLimit);
-  const double pitchWant = clampd(gimbal.pitch - ey / cam_.fy, geom_.pitchMin, geom_.pitchMax);
-  // 直接描点角做一阶限速（不做视觉增益缩放）：保留“描点角/速度/加速度”的语义，
-  // 同时避免把像素噪声/单帧跳变直接灌进云台伺服。
-  const double maxRate = movingMode ? params_.maxCmdRateMoving : params_.maxCmdRate;
-  const double maxStep = maxRate * dt;
-  double yawSet = yawWant;
-  double pitchSet = pitchWant;
-  if (haveSet_) {
-    yawSet = lastYawSet_ + clampd(wrapPi(yawWant - lastYawSet_), -maxStep, maxStep);
-    pitchSet = lastPitchSet_ + clampd(pitchWant - lastPitchSet_, -maxStep, maxStep);
-  }
-
-  double yawVel = 0.0;
-  double pitchVel = 0.0;
-  double yawAcc = 0.0;
-  double pitchAcc = 0.0;
-  if (haveSet_ && dt > 1e-3) {
-    yawVel = clampd(wrapPi(yawSet - lastYawSet_) / dt, -3.5, 3.5);
-    pitchVel = clampd((pitchSet - lastPitchSet_) / dt, -2.5, 2.5);
-    yawAcc = clampd((yawVel - lastYawVel_) / dt, -40.0, 40.0);
-    pitchAcc = clampd((pitchVel - lastPitchVel_) / dt, -40.0, 40.0);
-  }
-  lastYawSet_ = yawSet;
-  lastPitchSet_ = pitchSet;
-  lastYawVel_ = yawVel;
-  lastPitchVel_ = pitchVel;
-  haveSet_ = true;
+  const double aimV = cam_.cy;
+  const double ex = predPx.x - expPx.x;
+  const double ey = predPx.y - expPx.y;
 
   out.target = *pending;
   out.targetTheta = thetaEst_;
@@ -469,16 +504,18 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   out.predV = predPx.y;
   out.aimU = aimU;
   out.aimV = aimV;
+  out.expU = expPx.x;
+  out.expV = expPx.y;
   out.eu = ex;
   out.ev = ey;
-  out.vDes = vDes;
+  out.vDes = aimV;
   out.predLead = tImpact;
-  out.distance = range;
+  out.distance = length(impactWorld - pcam);
   out.flightTime = flightTime;
   out.hasTarget = true;
 
   // ------------------------------------------------------------------
-  // 7) 开火门控：实际描点连续稳定对准 N 帧后才允许开火
+  // 7) 开火门控：预测落点连续 N 帧落在相机光轴（实际描点）上才开火
   // ------------------------------------------------------------------
   const double pixelErr = std::hypot(ex, ey);
   const double pixelTol = movingMode ? params_.firePixelToleranceMoving
