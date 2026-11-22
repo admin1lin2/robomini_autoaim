@@ -274,6 +274,7 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
       cmdPitchRate_ = 0.0;
       hitLatched_ = false;
       haveThetaEst_ = false;
+      haveFixedCenter_ = false;
       thetaHist_.clear();
       lastThetaRegressT_ = -1.0;
       haveSet_ = false;
@@ -413,12 +414,21 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   const double tImpact = clampd(imageAge, 0.0, 0.15) + params_.latency + flightTime;
   // small（运动靶）：以“本帧位姿 theta”为基准叠加 ω*t，预测点才会落在靶标前方；
   // 若用滤波后的 thetaEst 做基准，其 ~0.2 rad 的滞后会抵消前馈，表现为预测点在靶后追。
-  // fixed（静止靶）：角速度为 0，预测落点直接取本次位姿解算的靶心，
-  // 不再用 targetCenter(thetaEst) —— 后者的 theta 残差会让预测点停在靶旁。
-  Vec3 impactWorld = pending->centerWorld;
+  // fixed（静止靶）：预测落点 = 位姿靶心的低通值。直接用原始中心会跟着位姿抖，
+  // 使云台晃；用 targetCenter(thetaEst) 又会因 theta 残差停在靶旁。低通兼顾两者。
+  Vec3 impactWorld = fixedCenterLp_;
   if (movingMode) {
     const double thetaImpact = wrap2Pi(pending->theta + omegaEst_ * tImpact);
     impactWorld = geom_.targetCenter(thetaImpact);
+  } else {
+    if (!haveFixedCenter_) {
+      fixedCenterLp_ = pending->centerWorld;
+      haveFixedCenter_ = true;
+    } else {
+      const double alpha = dt / (0.20 + dt);
+      fixedCenterLp_ += (pending->centerWorld - fixedCenterLp_) * alpha;
+    }
+    impactWorld = fixedCenterLp_;
   }
 
   // 抛物线（低速平射解）反解：云台需要指向预测落点的目标 yaw/pitch。

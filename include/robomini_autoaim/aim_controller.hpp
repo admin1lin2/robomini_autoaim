@@ -327,6 +327,10 @@ private:
   double lastHitTheta_ = 100.0;    ///< 最近一次命中的极角（去重）
   double lastShotCmdT_ = -1.0;     ///< 最近一次下发开火指令的时刻（s）
 
+  // ---- 固定靶靶心低通（避免原始位姿中心抖动直接驱动云台） ----
+  bool haveFixedCenter_ = false;   ///< 是否已初始化固定靶平滑靶心
+  Vec3 fixedCenterLp_{0.0, 0.0, 0.0};  ///< 固定靶平滑后的靶心（世界坐标）
+
   // ---- 直接描点控制（预测落点 -> 实际描点 -> 云台相对角） ----
   bool haveSet_ = false;           ///< 是否有上一帧描点指令
   double lastYawSet_ = 0.0;        ///< 上一帧偏航描点指令（rad）
