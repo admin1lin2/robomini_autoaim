@@ -726,7 +726,9 @@ private:
 
       // 只给待激活靶画物体坐标系，其余靶不画
       if (sol.state == 1 && sol.frameValid && sol.barCount >= 4) {
-        const double thetaAxes = decision.hasTarget ? decision.targetTheta : sol.theta;
+        // 坐标轴必须实时贴着灯条长边：用本帧位姿解算的 theta（而不是滤波/预测 theta），
+        // 否则运动靶的轴会滞后于灯条。
+        const double thetaAxes = sol.theta;
         drawTargetFrame(geom_.targetCenter(thetaAxes), geom_.targetFrame(thetaAxes),
                         sol.centerPx, true, color, false);
       }
