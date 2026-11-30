@@ -442,7 +442,9 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   // 使云台晃；用 targetCenter(thetaEst) 又会因 theta 残差停在靶旁。低通兼顾两者。
   Vec3 impactWorld = fixedCenterLp_;
   if (movingMode) {
-    const double thetaImpact = wrap2Pi(pending->theta + omegaEst_ * tImpact);
+    // 预测落点 = 靶标当前极角 + ω*t。基准必须用“观测像素+旋转圆”的 thetaPixel，
+    // 不能用位姿 theta（云台运动时会假跳/滞后，导致预测点落到靶后追）。
+    const double thetaImpact = wrap2Pi(thetaPixel + omegaEst_ * tImpact);
     impactWorld = geom_.targetCenter(thetaImpact);
   } else {
     if (!haveFixedCenter_) {
