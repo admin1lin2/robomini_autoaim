@@ -771,10 +771,12 @@ private:
     if (decision.hasTarget) {
       const cv::Point pred(static_cast<int>(std::lround(decision.predU)),
                            static_cast<int>(std::lround(decision.predV)));
-      const cv::Point aim(static_cast<int>(std::lround(decision.aimU)),
-                          static_cast<int>(std::lround(decision.aimV)));
-      const cv::Point expected(static_cast<int>(std::lround(decision.expU)),
-                               static_cast<int>(std::lround(decision.expV)));
+      // 按定义：实际描点 = 目标 yaw/pitch 重投影点（expU/V），即相机光轴要瞄准的点；
+      // 主点 (cx,cy) 只作为“相机光轴当前方向”的参考。
+      const cv::Point aim(static_cast<int>(std::lround(decision.expU)),
+                          static_cast<int>(std::lround(decision.expV)));
+      const cv::Point expected(static_cast<int>(std::lround(decision.aimU)),
+                               static_cast<int>(std::lround(decision.aimV)));
       const cv::Scalar predColor(0, 140, 255);
       const cv::Scalar aimColor(255, 255, 0);
       const cv::Scalar expColor(0, 255, 255);
@@ -786,9 +788,9 @@ private:
       cv::drawMarker(image, expected, expColor, cv::MARKER_TILTED_CROSS, 12, 2, cv::LINE_AA);
       cv::putText(image, "PRED", pred + cv::Point(10, -10), cv::FONT_HERSHEY_SIMPLEX, 0.45,
                   predColor, 1, cv::LINE_AA);
-      cv::putText(image, "CAM AXIS", aim + cv::Point(10, 16), cv::FONT_HERSHEY_SIMPLEX, 0.42,
+      cv::putText(image, "AIM", aim + cv::Point(10, 16), cv::FONT_HERSHEY_SIMPLEX, 0.45,
                   aimColor, 1, cv::LINE_AA);
-      cv::putText(image, "LAND", expected + cv::Point(10, -10), cv::FONT_HERSHEY_SIMPLEX, 0.42,
+      cv::putText(image, "CAM AXIS", expected + cv::Point(10, -10), cv::FONT_HERSHEY_SIMPLEX, 0.4,
                   expColor, 1, cv::LINE_AA);
     }
 
