@@ -19,7 +19,9 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "robomini_autoaim/common.hpp"
@@ -277,6 +279,7 @@ private:
   Vec3 worldVel_{0.0, 0.0, 0.0};           ///< 靶心世界速度估计（m/s）
   bool haveWorldVel_ = false;      ///< 世界速度估计是否有效
   double lastWorldVelT_ = -1.0;    ///< 最近一次世界速度更新时刻（s）
+  std::deque<std::pair<double, double>> thetaHist_;  ///< 靶心极角采样（用于世界速度回归）
 
   // ---- 当前靶射击管理 ----
   double targetStartT_ = 0.0;      ///< 当前靶首次被看到的时刻（s）

@@ -42,6 +42,7 @@ void AimController::reset()
   worldVel_ = Vec3(0.0, 0.0, 0.0);
   haveWorldVel_ = false;
   lastWorldVelT_ = -1.0;
+  thetaHist_.clear();
   targetStartT_ = 0.0;
   alignedFrames_ = 0;
   shotsTarget_ = 0;
@@ -220,6 +221,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   // 部分遮挡帧只保留上一帧的稳定估计，等灯条恢复后再重新用完整位姿修正。
   const bool poseGoodNow = (pending != nullptr) && pending->barCount >= 4 &&
                            pending->reprojError < params_.maxReprojOmega;
+  // 云台快速运动时，图像/云台时延会让 PnP 世界坐标产生假位移，不能用于速度估计。
+  const double gimbalSpeed = std::hypot(gimbal.yawVel, gimbal.pitchVel);
   bool newTarget = false;
   if (pending != nullptr) {
     if (!havePrevPending_) {
@@ -229,18 +232,56 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
                                        pending->centerPx.y - prevPendingPx_.y);
       const double worldJump = length(pending->centerWorld - prevCenterWorld_);
       // 目标切换判据：像素大幅跳变，或位姿可信时靶心世界坐标大幅跳变
-      if (pxJump > 220.0 || (poseGoodNow && worldJump > 0.20)) {
+      // （相邻靶间距约 0.41 m，阈值取 0.30 m 避免云台运动造成的假跳变）。
+      if (pxJump > 220.0 || (poseGoodNow && worldJump > 0.30)) {
         newTarget = true;
       }
     }
-    if (!newTarget && poseGoodNow && havePrevPending_ && dt > 1e-3) {
-      // 由相邻帧靶心世界坐标差分得到世界速度，低通抑制位姿抖动。
-      const Vec3 instVel = (pending->centerWorld - prevCenterWorld_) * (1.0 / dt);
-      if (length(instVel) < 2.5) {
-        worldVel_ += (instVel - worldVel_) * 0.35;
-        haveWorldVel_ = true;
-        lastWorldVelT_ = t;
+    if (!newTarget && poseGoodNow && gimbalSpeed < 1.5) {
+      // 靶心必在旋转圆上，回归其极角比直接回归世界坐标更稳（径向噪声被消除）。
+      const double thetaNow = std::atan2(pending->centerWorld[2] - geom_.runeHub[2],
+                                         pending->centerWorld[0] - geom_.runeHub[0]);
+      if (!thetaHist_.empty() &&
+          std::abs(angleDiff(thetaNow, thetaHist_.back().second)) > 0.5) {
+        thetaHist_.clear();  // 位姿跳变，视为目标切换
       }
+      thetaHist_.emplace_back(t, thetaNow);
+      while (!thetaHist_.empty() && t - thetaHist_.front().first > 0.6) {
+        thetaHist_.pop_front();
+      }
+      if (thetaHist_.size() >= 6) {
+        const double t0 = thetaHist_.front().first;
+        const double theta0 = thetaHist_.front().second;
+        const double n = static_cast<double>(thetaHist_.size());
+        double sumT = 0.0;
+        double sumTT = 0.0;
+        double sumTh = 0.0;
+        double sumTTh = 0.0;
+        for (const auto &sample : thetaHist_) {
+          const double ds = sample.first - t0;
+          const double dth = wrapPi(sample.second - theta0);
+          sumT += ds;
+          sumTT += ds * ds;
+          sumTh += dth;
+          sumTTh += ds * dth;
+        }
+        const double denom = n * sumTT - sumT * sumT;
+        if (std::abs(denom) > 1e-8) {
+          double omega = (n * sumTTh - sumT * sumTh) / denom;
+          omega = clampd(omega, -3.5, 3.5);
+          if (std::abs(omega) < params_.staticOmega) {
+            omega = 0.0;
+          }
+          const Vec3 tangent(-std::sin(thetaNow), 0.0, std::cos(thetaNow));
+          worldVel_ = tangent * (omega * geom_.runeRadius);
+          haveWorldVel_ = true;
+          lastWorldVelT_ = t;
+        }
+      }
+    } else if (gimbalSpeed >= 1.5) {
+      thetaHist_.clear();
+      worldVel_ = Vec3(0.0, 0.0, 0.0);
+      haveWorldVel_ = false;
     }
     if (newTarget) {
       shotsTarget_ = 0;
@@ -254,6 +295,7 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
       worldVel_ = Vec3(0.0, 0.0, 0.0);
       haveWorldVel_ = false;
       lastWorldVelT_ = -1.0;
+      thetaHist_.clear();
       haveSet_ = false;
       targetStartT_ = t;
     }
@@ -274,8 +316,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   }
 
   const bool poseGood = poseGoodNow;
-  // 由世界速度判定静止/运动：staticOmega 折算为圆周线速度阈值。
-  const double staticSpeed = params_.staticOmega * geom_.runeRadius;
+  // 由世界速度判定静止/运动：至少 0.10 m/s（small 靶约 0.37 m/s，仍有足够区分度）。
+  const double staticSpeed = std::max(0.10, params_.staticOmega * geom_.runeRadius);
   const bool movingMode = haveWorldVel_ && length(worldVel_) > staticSpeed;
 
   // ------------------------------------------------------------------
@@ -336,7 +378,9 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
     if (!haveFixedCenter_) {
       fixedCenterLp_ = pending->centerWorld;
       haveFixedCenter_ = true;
-    } else {
+    } else if (gimbalSpeed < 0.30 && poseGood) {
+      // 云台停稳时才更新固定靶中心：云台运动时 PnP 世界坐标会被时延带偏，
+      // 直接跟随会形成“云台动 -> 目标看起来动 -> 云台更动”的正反馈。
       const double alpha = dt / (0.30 + dt);
       fixedCenterLp_ += (pending->centerWorld - fixedCenterLp_) * alpha;
     }
