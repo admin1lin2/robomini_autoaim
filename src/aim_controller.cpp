@@ -36,13 +36,18 @@ AimController::AimController(const AimParams &params, const LauncherGeometry &ge
 void AimController::reset()
 {
   havePrevPending_ = false;
+  prevTheta_ = 0.0;
   prevT_ = 0.0;
   lastSeenT_ = -1.0;
-  prevCenterWorld_ = Vec3(0.0, 0.0, 0.0);
-  worldVel_ = Vec3(0.0, 0.0, 0.0);
-  haveWorldVel_ = false;
-  lastWorldVelT_ = -1.0;
+  omega_ = 0.0;
+  omegaValid_ = false;
+  lastOmegaT_ = -1.0;
+  haveThetaEst_ = false;
+  thetaEst_ = 0.0;
+  omegaEst_ = 0.0;
+  thetaEstT_ = 0.0;
   thetaHist_.clear();
+  lastThetaRegressT_ = -1.0;
   targetStartT_ = 0.0;
   alignedFrames_ = 0;
   shotsTarget_ = 0;
@@ -67,6 +72,18 @@ void AimController::reset()
   rangeEma_ = 1.95;
   lastHitTheta_ = 100.0;
   lastShotCmdT_ = -1.0;
+}
+
+/**
+ * @brief 判断新角度是否偏离预测值超过门限。
+ * @param theta     当前测量角度（rad）
+ * @param predicted 预测角度（rad）
+ * @param gate      门限（rad）
+ * @return true 表示可视为新目标
+ */
+bool AimController::isNewTargetAngle(double theta, double predicted, double gate)
+{
+  return std::abs(angleDiff(theta, predicted)) > gate;
 }
 
 /**
@@ -215,73 +232,38 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   }
 
   // ------------------------------------------------------------------
-  // 4) 目标切换检测 + 靶心世界速度估计
+  // 4) 目标切换检测 + 角速度估计
   // ------------------------------------------------------------------
-  // 待激活靶必须 4 根灯条完整且重投影可信，位姿才可用于更新世界速度/开火；
+  // 待激活靶必须 4 根灯条完整且重投影可信，位姿才可用于更新 theta/omega/开火；
   // 部分遮挡帧只保留上一帧的稳定估计，等灯条恢复后再重新用完整位姿修正。
   const bool poseGoodNow = (pending != nullptr) && pending->barCount >= 4 &&
                            pending->reprojError < params_.maxReprojOmega;
-  // 云台快速运动时，图像/云台时延会让 PnP 世界坐标产生假位移，不能用于速度估计。
-  const double gimbalSpeed = std::hypot(gimbal.yawVel, gimbal.pitchVel);
   bool newTarget = false;
   if (pending != nullptr) {
+    const double theta = pending->theta;
     if (!havePrevPending_) {
       newTarget = true;
     } else {
+      const double predicted = prevTheta_ + omega_ * (t - prevT_);
       const double pxJump = std::hypot(pending->centerPx.x - prevPendingPx_.x,
                                        pending->centerPx.y - prevPendingPx_.y);
-      const double worldJump = length(pending->centerWorld - prevCenterWorld_);
-      // 目标切换判据：像素大幅跳变，或位姿可信时靶心世界坐标大幅跳变
-      // （相邻靶间距约 0.41 m，阈值取 0.30 m 避免云台运动造成的假跳变）。
-      if (pxJump > 220.0 || (poseGoodNow && worldJump > 0.30)) {
+      // 目标切换判据：像素大幅跳变，或位姿可信时角度大幅偏离预测
+      if (pxJump > 220.0 || (poseGoodNow && isNewTargetAngle(theta, predicted, 0.55))) {
         newTarget = true;
+      } else if (dt > 1e-3 && poseGoodNow) {
+        const double inst = angleDiff(theta, prevTheta_) / dt;
+        if (std::abs(inst) < 3.6) {
+          omega_ = 0.65 * omega_ + 0.35 * inst;
+          omegaValid_ = true;
+          lastOmegaT_ = t;
+        }
       }
     }
-    if (!newTarget && poseGoodNow && gimbalSpeed < 1.5) {
-      // 靶心必在旋转圆上，回归其极角比直接回归世界坐标更稳（径向噪声被消除）。
-      const double thetaNow = std::atan2(pending->centerWorld[2] - geom_.runeHub[2],
-                                         pending->centerWorld[0] - geom_.runeHub[0]);
-      if (!thetaHist_.empty() &&
-          std::abs(angleDiff(thetaNow, thetaHist_.back().second)) > 0.5) {
-        thetaHist_.clear();  // 位姿跳变，视为目标切换
-      }
-      thetaHist_.emplace_back(t, thetaNow);
-      while (!thetaHist_.empty() && t - thetaHist_.front().first > 0.6) {
-        thetaHist_.pop_front();
-      }
-      if (thetaHist_.size() >= 6) {
-        const double t0 = thetaHist_.front().first;
-        const double theta0 = thetaHist_.front().second;
-        const double n = static_cast<double>(thetaHist_.size());
-        double sumT = 0.0;
-        double sumTT = 0.0;
-        double sumTh = 0.0;
-        double sumTTh = 0.0;
-        for (const auto &sample : thetaHist_) {
-          const double ds = sample.first - t0;
-          const double dth = wrapPi(sample.second - theta0);
-          sumT += ds;
-          sumTT += ds * ds;
-          sumTh += dth;
-          sumTTh += ds * dth;
-        }
-        const double denom = n * sumTT - sumT * sumT;
-        if (std::abs(denom) > 1e-8) {
-          double omega = (n * sumTTh - sumT * sumTh) / denom;
-          omega = clampd(omega, -3.5, 3.5);
-          if (std::abs(omega) < params_.staticOmega) {
-            omega = 0.0;
-          }
-          const Vec3 tangent(-std::sin(thetaNow), 0.0, std::cos(thetaNow));
-          worldVel_ = tangent * (omega * geom_.runeRadius);
-          haveWorldVel_ = true;
-          lastWorldVelT_ = t;
-        }
-      }
-    } else if (gimbalSpeed >= 1.5) {
-      thetaHist_.clear();
-      worldVel_ = Vec3(0.0, 0.0, 0.0);
-      haveWorldVel_ = false;
+    // 小能量机关规则转速为 pi/3 rad/s；估计值接近时吸附到该已知值，抑制噪声。
+    if (poseGoodNow && std::abs(omega_ + kPi / 3.0) < 0.20) {
+      omega_ = -kPi / 3.0;
+      omegaValid_ = true;
+      lastOmegaT_ = t;
     }
     if (newTarget) {
       shotsTarget_ = 0;
@@ -291,16 +273,20 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
       cmdYawRate_ = 0.0;
       cmdPitchRate_ = 0.0;
       hitLatched_ = false;
+      haveThetaEst_ = false;
       haveFixedCenter_ = false;
-      worldVel_ = Vec3(0.0, 0.0, 0.0);
-      haveWorldVel_ = false;
-      lastWorldVelT_ = -1.0;
       thetaHist_.clear();
+      lastThetaRegressT_ = -1.0;
       haveSet_ = false;
       targetStartT_ = t;
+      // 保留上次角速度（同一机关），过久则清零
+      if (lastOmegaT_ < 0.0 || t - lastOmegaT_ > 0.8) {
+        omega_ = 0.0;
+        omegaValid_ = false;
+      }
     }
     acquireStartT_ = 0.0;
-    prevCenterWorld_ = pending->centerWorld;
+    prevTheta_ = theta;
     prevPendingPx_ = pending->centerPx;
     prevT_ = t;
     lastSeenT_ = t;
@@ -309,16 +295,103 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
     if (havePrevPending_ && lastSeenT_ >= 0.0 && t - lastSeenT_ > 0.35) {
       havePrevPending_ = false;
     }
-    if (haveWorldVel_ && lastWorldVelT_ >= 0.0 && t - lastWorldVelT_ > 0.3) {
-      worldVel_ = Vec3(0.0, 0.0, 0.0);
-      haveWorldVel_ = false;
+    if (omegaValid_ && lastOmegaT_ >= 0.0 && t - lastOmegaT_ > 0.7) {
+      omega_ = 0.0;
+      omegaValid_ = false;
     }
   }
 
   const bool poseGood = poseGoodNow;
-  // 由世界速度判定静止/运动：至少 0.10 m/s（small 靶约 0.37 m/s，仍有足够区分度）。
-  const double staticSpeed = std::max(0.10, params_.staticOmega * geom_.runeRadius);
-  const bool movingMode = haveWorldVel_ && length(worldVel_) > staticSpeed;
+  // 静止靶“停稳”判据：云台关节角速度足够小
+  const bool movingStatic = std::abs(gimbal.yawVel) > 0.12 || std::abs(gimbal.pitchVel) > 0.12;
+
+  // 目标世界极角/角速度的稳定估计：
+  //   * 平时按角速度外推，不直接跟随每帧位姿 theta（云台晃动时位姿会抖）；
+  //   * 只有“位姿可信 + 云台停稳”时才用 15% 的慢修正回拉，避免把抖动引入预测点。
+  // 用“观测到的靶中心像素 + 当前相机”与旋转圆平面求交，得到不依赖位姿 theta 的
+  // 目标极角 thetaPixel。位姿 theta 在云台运动时会因图像/云台时延产生假变化，
+  // 而像素质心是图像里直接观测到的，不会随云台姿态解算而假跳。
+  double thetaPixel = (pending != nullptr) ? pending->theta : 0.0;
+  if (pending != nullptr) {
+    const Mat3 Rnow = geom_.cameraRotation(gimbal.yaw, gimbal.pitch);
+    const Vec3 pnow = geom_.cameraPosition(gimbal.yaw, gimbal.pitch);
+    const Vec3 rayCam((pending->centerPx.x - cam_.cx) / cam_.fx,
+                      (pending->centerPx.y - cam_.cy) / cam_.fy, 1.0);
+    const Vec3 ray = mul(Rnow, rayCam);
+    if (std::abs(ray[1]) > 1e-6) {
+      const double tHit = (geom_.runeHub[1] - pnow[1]) / ray[1];
+      if (tHit > 0.0) {
+        const Vec3 pHit = pnow + ray * tHit;
+        thetaPixel = wrap2Pi(std::atan2(pHit[2] - geom_.runeHub[2],
+                                        pHit[0] - geom_.runeHub[0]));
+      }
+    }
+  }
+
+  if (!haveThetaEst_ || newTarget) {
+    thetaEst_ = thetaPixel;
+    omegaEst_ = 0.0;
+    thetaEstT_ = t;
+    thetaHist_.clear();
+    haveThetaEst_ = true;
+  } else {
+    thetaEst_ = wrap2Pi(thetaEst_ + omegaEst_ * (t - thetaEstT_));
+    thetaEstT_ = t;
+    if (poseGood && !movingStatic && std::abs(angleDiff(thetaPixel, thetaEst_)) < 0.30) {
+      thetaEst_ = wrap2Pi(thetaEst_ + 0.15 * angleDiff(thetaPixel, thetaEst_));
+    }
+  }
+  // 角速度完全由“靶标位置（位姿 theta）随时间的采样”回归得到，不写死任何转速：
+  //   * 固定靶 theta 不随时间变化 -> 斜率≈0（低于 staticOmega 直接置 0，避免预测点漂移）；
+  //   * 运动靶 theta 线性变化 -> 斜率即其角速度；
+  //   * 窗口 0.6 s，位姿不可信的帧不进入采样，目标切换时清空历史。
+  // 云台快速接近固定靶时，图像/云台时延会让位姿 theta 产生虚假变化，
+  // 回归会把它当成靶标角速度，导致预测点反向漂移。因此只有云台角速度
+  // 不太大（跟踪 small 时约 1 rad/s，快速接近时 >1.5 rad/s）的帧才进入回归。
+  const double gimbalSpeed = std::hypot(gimbal.yawVel, gimbal.pitchVel);
+  if (poseGood && pending != nullptr && gimbalSpeed < 1.2) {
+    // 位姿 theta 偶尔会在 4 灯条对称性下翻转 ~π；这种跳变不能进入角速度回归，
+    // 否则固定靶会被估出“明显角速度”。检测到大于 0.4 rad 的跳变就清空窗口。
+    if (!thetaHist_.empty()) {
+      const double jump = angleDiff(thetaPixel, thetaHist_.back().second);
+      if (std::abs(jump) > 0.4) {
+        thetaHist_.clear();
+        omegaEst_ = 0.0;
+      }
+    }
+    thetaHist_.emplace_back(t, thetaPixel);
+    while (!thetaHist_.empty() && t - thetaHist_.front().first > 0.6) {
+      thetaHist_.pop_front();
+    }
+    if (thetaHist_.size() >= 6) {
+      const double theta0 = thetaHist_.front().second;
+      double sumT = 0.0, sumTh = 0.0, sumTT = 0.0, sumTTh = 0.0;
+      const double n = static_cast<double>(thetaHist_.size());
+      for (const auto &sample : thetaHist_) {
+        const double dt = sample.first - thetaHist_.front().first;
+        const double th = wrapPi(sample.second - theta0);
+        sumT += dt;
+        sumTh += th;
+        sumTT += dt * dt;
+        sumTTh += dt * th;
+      }
+      const double denom = n * sumTT - sumT * sumT;
+      if (std::abs(denom) > 1e-8) {
+        const double slope = (n * sumTTh - sumT * sumTh) / denom;
+        omegaEst_ = clampd(slope, -3.5, 3.5);
+        if (std::abs(omegaEst_) < params_.staticOmega) {
+          omegaEst_ = 0.0;  // 固定靶：位置不随时间变化，角速度估计为 0
+        }
+        lastThetaRegressT_ = t;
+      }
+    }
+    if (lastThetaRegressT_ < 0.0 || t - lastThetaRegressT_ > 0.6) {
+      omegaEst_ = 0.0;  // 长时间没有可靠回归 -> 退化为静止
+    }
+  }
+  const bool movingMode = std::abs(omegaEst_) > params_.staticOmega;
+  const bool useStatic = !movingMode;
+  out.omega = omegaEst_;
 
   // ------------------------------------------------------------------
   // 5) 无目标：回到环中心姿态（2 s 后再小幅扫描）
@@ -357,30 +430,27 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   // ------------------------------------------------------------------
   const Vec3 pcam = geom_.cameraPosition(gimbal.yaw, gimbal.pitch);
   const Mat3 Rcam = geom_.cameraRotation(gimbal.yaw, gimbal.pitch);
-  // 靶心极角仅用于 HUD/发布的兼容输出（由世界坐标反算，不参与预测外推）。
-  const double targetTheta = wrap2Pi(std::atan2(pending->centerWorld[2] - geom_.runeHub[2],
-                                                pending->centerWorld[0] - geom_.runeHub[0]));
-  const Vec3 tangent(-std::sin(targetTheta), 0.0, std::cos(targetTheta));
-  out.omega = geom_.runeRadius > 1e-6 ? worldVel_.dot(tangent) / geom_.runeRadius : 0.0;
-
-  const AimSolution aimAtNow = solveAim(geom_, pending->centerWorld, gimbal.yaw, gimbal.pitch,
+  const AimSolution aimAtNow = solveAim(geom_, geom_.targetCenter(thetaEst_), gimbal.yaw,
+                                        gimbal.pitch,
                                         params_.yawOffsetDeg * kDeg2Rad,
                                         params_.pitchOffsetDeg * kDeg2Rad);
   const double flightTime = aimAtNow.ok ? aimAtNow.flightTime : 0.16;
-  // 总提前时间 = 图像时延 + 处理/伺服延迟 + 弹丸飞行时间。
-  const double leadTime = clampd(imageAge, 0.0, 0.15) + params_.latency + flightTime;
-  // 预测落点：运动靶 = 靶心世界坐标 + 世界速度 × 总提前时间；
-  // 静止靶 = 靶心世界坐标的低通值（保留 fixed 低通，抑制位姿抖动）。
+  const double tImpact = clampd(imageAge, 0.0, 0.15) + params_.latency + flightTime;
+  // small（运动靶）：以“本帧位姿 theta”为基准叠加 ω*t，预测点才会落在靶标前方；
+  // 若用滤波后的 thetaEst 做基准，其 ~0.2 rad 的滞后会抵消前馈，表现为预测点在靶后追。
+  // fixed（静止靶）：预测落点 = 位姿靶心的低通值。直接用原始中心会跟着位姿抖，
+  // 使云台晃；用 targetCenter(thetaEst) 又会因 theta 残差停在靶旁。低通兼顾两者。
   Vec3 impactWorld = fixedCenterLp_;
   if (movingMode) {
-    impactWorld = pending->centerWorld + worldVel_ * leadTime;
+    // 预测落点 = 靶标当前极角 + ω*t。基准必须用“观测像素+旋转圆”的 thetaPixel，
+    // 不能用位姿 theta（云台运动时会假跳/滞后，导致预测点落到靶后追）。
+    const double thetaImpact = wrap2Pi(thetaPixel + omegaEst_ * tImpact);
+    impactWorld = geom_.targetCenter(thetaImpact);
   } else {
     if (!haveFixedCenter_) {
       fixedCenterLp_ = pending->centerWorld;
       haveFixedCenter_ = true;
-    } else if (gimbalSpeed < 0.30 && poseGood) {
-      // 云台停稳时才更新固定靶中心：云台运动时 PnP 世界坐标会被时延带偏，
-      // 直接跟随会形成“云台动 -> 目标看起来动 -> 云台更动”的正反馈。
+    } else {
       const double alpha = dt / (0.30 + dt);
       fixedCenterLp_ += (pending->centerWorld - fixedCenterLp_) * alpha;
     }
@@ -397,7 +467,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
     out.fire = false;
     out.mode = 1;
     out.target = *pending;
-    out.targetTheta = targetTheta;
+    out.targetTheta = thetaEst_;
+    out.omega = omegaEst_;
     return out;
   }
   const double yawSet = aimImpact.yaw;
@@ -405,7 +476,9 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
 
   // 速度/加速度：把预测落点按目标世界速度前移 dt，再解一次抛物线，差分得到
   // 目标 yaw/pitch 的角速度；角加速度由相邻帧角速度差分得到。
-  const AimSolution aimNext = solveAim(geom_, impactWorld + worldVel_ * dt,
+  const Vec3 targetVel(omegaEst_ * (-std::sin(thetaEst_)), 0.0,
+                       omegaEst_ * std::cos(thetaEst_));
+  const AimSolution aimNext = solveAim(geom_, impactWorld + targetVel * dt,
                                        gimbal.yaw, gimbal.pitch,
                                        params_.yawOffsetDeg * kDeg2Rad,
                                        params_.pitchOffsetDeg * kDeg2Rad);
@@ -430,7 +503,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   const Mat3 Rset = geom_.cameraRotation(yawSet, pitchSet);
   const Vec3 pSet = geom_.cameraPosition(yawSet, pitchSet);
   const Vec3 opticalAxis(Rset(0, 2), Rset(1, 2), Rset(2, 2));
-  const Vec3 planeNormal = pending->normal;  // 靶面外法向（Rworld 的 Z 轴）
+  const Mat3 Rtarget = geom_.targetFrame(thetaEst_);
+  const Vec3 planeNormal(Rtarget(0, 2), Rtarget(1, 2), Rtarget(2, 2));
   const double denom = opticalAxis.dot(planeNormal);
   Vec3 actualWorld = impactWorld;
   if (std::abs(denom) > 1e-6) {
@@ -446,7 +520,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
     out.fire = false;
     out.mode = 1;
     out.target = *pending;
-    out.targetTheta = targetTheta;
+    out.targetTheta = thetaEst_;
+    out.omega = omegaEst_;
     return out;
   }
   const cv::Point2d predPx = cam_.project(impactCam);
@@ -463,7 +538,8 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   const double ey = predPx.y - expPx.y;
 
   out.target = *pending;
-  out.targetTheta = targetTheta;
+  out.targetTheta = thetaEst_;
+  out.omega = omegaEst_;
   out.yaw = yawSet;
   out.pitch = pitchSet;
   out.yawVel = yawVel;
@@ -479,7 +555,7 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
   out.eu = ex;
   out.ev = ey;
   out.vDes = aimV;
-  out.predLead = leadTime;
+  out.predLead = tImpact;
   out.distance = length(impactWorld - pcam);
   out.flightTime = flightTime;
   out.hasTarget = true;

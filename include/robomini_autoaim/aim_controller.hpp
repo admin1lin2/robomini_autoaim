@@ -20,8 +20,8 @@
 
 #include <cstdint>
 #include <deque>
-#include <string>
 #include <utility>
+#include <string>
 #include <vector>
 
 #include "robomini_autoaim/common.hpp"
@@ -250,6 +250,15 @@ public:
 
 private:
   /**
+   * @brief 判断新角度是否偏离预测值超过门限（用于目标切换检测）。
+   * @param theta     当前测量角度（rad）
+   * @param predicted 预测角度（rad）
+   * @param gate      门限（rad）
+   * @return true 表示可视为新目标
+   */
+  static bool isNewTargetAngle(double theta, double predicted, double gate);
+
+  /**
    * @brief 云台指令整形：死区 + 一阶平滑 + 速度/加速度限幅。
    *
    * 该函数是抑制云台抖动的核心：
@@ -270,16 +279,23 @@ private:
   LauncherGeometry geom_;       ///< 发射架/能量机关几何
   CameraIntrinsics cam_;        ///< 相机内参
 
-  // ---- 目标跟踪 / 靶心世界位置与速度估计 ----
+  // ---- 目标跟踪 / 角速度估计 ----
   bool havePrevPending_ = false;   ///< 上一帧是否有待激活靶
+  double prevTheta_ = 0.0;         ///< 上一帧靶极角（rad）
   double prevT_ = 0.0;             ///< 上一帧时刻（s）
   cv::Point2f prevPendingPx_{0.0f, 0.0f};  ///< 上一帧靶中心像素
   double lastSeenT_ = -1.0;        ///< 最近一次看到靶的时刻（s）
-  Vec3 prevCenterWorld_{0.0, 0.0, 0.0};    ///< 上一帧靶心世界坐标（m）
-  Vec3 worldVel_{0.0, 0.0, 0.0};           ///< 靶心世界速度估计（m/s）
-  bool haveWorldVel_ = false;      ///< 世界速度估计是否有效
-  double lastWorldVelT_ = -1.0;    ///< 最近一次世界速度更新时刻（s）
-  std::deque<std::pair<double, double>> thetaHist_;  ///< 靶心极角采样（用于世界速度回归）
+  double omega_ = 0.0;             ///< 能量机关角速度估计（rad/s）
+  bool omegaValid_ = false;        ///< 角速度估计是否有效
+  double lastOmegaT_ = -1.0;       ///< 最近一次角速度更新的时刻（s）
+
+  // ---- 靶世界位置/速度的稳定估计（避免云台晃动经位姿反馈到预测点） ----
+  bool haveThetaEst_ = false;      ///< 是否已初始化稳定极角估计
+  double thetaEst_ = 0.0;          ///< 稳定极角估计（rad，按角速度外推，缓慢修正）
+  double omegaEst_ = 0.0;          ///< 稳定角速度估计（rad/s）
+  double thetaEstT_ = 0.0;         ///< 稳定极角估计的更新时间（s）
+  std::deque<std::pair<double, double>> thetaHist_;  ///< 位姿可信时的 (t, theta) 采样
+  double lastThetaRegressT_ = -1.0; ///< 上次角速度回归时刻
 
   // ---- 当前靶射击管理 ----
   double targetStartT_ = 0.0;      ///< 当前靶首次被看到的时刻（s）
