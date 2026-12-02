@@ -676,122 +676,56 @@ private:
     const Mat3 Rcam = geom_.cameraRotation(fb.yaw, fb.pitch);
     const Vec3 pcam = geom_.cameraPosition(fb.yaw, fb.pitch);
 
-    // 画一个靶的物体坐标系三轴：X 指向圆心（红）、Y 沿切向灯条（绿）、
-    // Z 垂直靶面指向云台（蓝）；坐标轴长度 7 cm。
-    auto drawTargetFrame = [&](const Vec3 &center, const Mat3 &R,
-                               const cv::Point2f &observedPx, bool hasObserved,
-                               const cv::Scalar &labelColor, bool off) {
+    // 只标注待激活靶：靶面 Z 轴（指向本方云台）与 PnP 靶心。
+    auto drawTargetZAxis = [&](const Vec3 &center, const Mat3 &R,
+                               const cv::Scalar &color) {
       const double axisLen = 0.070;
-      const Vec3 axisWorld[3] = {
-          center + mul(R, Vec3(axisLen, 0.0, 0.0)),
-          center + mul(R, Vec3(0.0, axisLen, 0.0)),
-          center + mul(R, Vec3(0.0, 0.0, axisLen))};
-      const cv::Scalar axisColor[3] = {
-          off ? cv::Scalar(0, 0, 110) : cv::Scalar(0, 0, 255),      // X 红
-          off ? cv::Scalar(0, 110, 0) : cv::Scalar(0, 255, 0),      // Y 绿
-          off ? cv::Scalar(110, 0, 0) : cv::Scalar(255, 0, 0)};     // Z 蓝
-      const char *axisName[3] = {"X", "Y", "Z"};
-      const Vec3 oCam = mulT(Rcam, center - pcam);
-      if (oCam[2] <= 0.2) {
+      const Vec3 centerCam = mulT(Rcam, center - pcam);
+      if (centerCam[2] <= 0.2) {
         return;
       }
-      const cv::Point2d posePx = cam_.project(oCam);
-      // 原点始终画在标靶中心（观测到的靶中心像素）；坐标轴方向仍取自位姿 R。
-      // 未点亮靶没有观测像素，则退回位姿中心投影（几何靶心）。
-      const cv::Point origin = hasObserved
-                                   ? cv::Point(static_cast<int>(observedPx.x),
-                                               static_cast<int>(observedPx.y))
-                                   : cv::Point(static_cast<int>(posePx.x),
-                                               static_cast<int>(posePx.y));
-      for (int k = 0; k < 3; ++k) {
-        const Vec3 pCam = mulT(Rcam, axisWorld[k] - pcam);
-        if (pCam[2] <= 0.2) {
-          continue;
-        }
-        const cv::Point2d p = cam_.project(pCam);
-        const cv::Point tip(origin.x + static_cast<int>(p.x - posePx.x),
-                            origin.y + static_cast<int>(p.y - posePx.y));
-        cv::line(image, origin, tip, axisColor[k], off ? 1 : 2, cv::LINE_AA);
-        cv::putText(image, axisName[k], tip + cv::Point(2, -2), cv::FONT_HERSHEY_SIMPLEX, 0.38,
-                    axisColor[k], 1, cv::LINE_AA);
+      const cv::Point2d centerPx = cam_.project(centerCam);
+      const cv::Point origin(static_cast<int>(std::lround(centerPx.x)),
+                             static_cast<int>(std::lround(centerPx.y)));
+      // 靶心
+      cv::drawMarker(image, origin, color, cv::MARKER_CROSS, 14, 2, cv::LINE_AA);
+      // Z 轴（Rworld 第三列，指向本方云台）
+      const Vec3 tipCam = mulT(Rcam, center + mul(R, Vec3(0.0, 0.0, axisLen)) - pcam);
+      if (tipCam[2] <= 0.2) {
+        return;
       }
-      cv::circle(image, origin, 2, cv::Scalar(255, 255, 255), -1, cv::LINE_AA);
-      if (off) {
-        cv::putText(image, "OFF", origin + cv::Point(-16, -14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
-                    labelColor, 1, cv::LINE_AA);
-      }
+      const cv::Point2d tipPx = cam_.project(tipCam);
+      const cv::Point tip(static_cast<int>(std::lround(tipPx.x)),
+                          static_cast<int>(std::lround(tipPx.y)));
+      cv::line(image, origin, tip, cv::Scalar(255, 0, 0), 2, cv::LINE_AA);
+      cv::putText(image, "Z", tip + cv::Point(3, -3), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+                  cv::Scalar(255, 0, 0), 1, cv::LINE_AA);
     };
 
-    // 灯条与靶框
     for (const auto &sol : solutions) {
-      const cv::Scalar color = stateColor(sol.state);
-      // 灯条：按聚类中心与观测重新绘制小圆点
-      for (const auto &p : sol.observed) {
-        cv::circle(image, p, 4, color, 1, cv::LINE_AA);
+      if (sol.state != 1 || !sol.frameValid) {
+        continue;  // 只画待激活靶
       }
-      // 靶中心
-      cv::Point center(static_cast<int>(sol.centerPx.x), static_cast<int>(sol.centerPx.y));
-      const int radius = 62;
-      cv::circle(image, center, radius, color, 2, cv::LINE_AA);
-      cv::drawMarker(image, center, color, cv::MARKER_CROSS, 16, 2, cv::LINE_AA);
-
-      const std::string label = (sol.state == 1) ? "PENDING" : "ACTIVE";
-      cv::putText(image, label, center + cv::Point(-radius, -radius - 8),
-                  cv::FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv::LINE_AA);
-
-      // 只给待激活靶画物体坐标系，其余靶不画
-      if (sol.state == 1 && sol.frameValid && sol.barCount >= 4) {
-        // 坐标轴用“观测像素 + 旋转圆”得到的稳定 theta（thetaEst），不再用位姿 theta：
-        // 位姿 theta 在云台运动时会假跳，导致坐标轴/预测点一起震荡。
-        const double thetaAxes = decision.hasTarget ? decision.targetTheta : sol.theta;
-        drawTargetFrame(geom_.targetCenter(thetaAxes), geom_.targetFrame(thetaAxes),
-                        sol.centerPx, true, color, false);
-      }
-
-      char buf[160];
-      if (sol.state == 1) {
-        std::snprintf(buf, sizeof(buf), "d=%.2fm th=%.0fdeg err=%.1fpx",
-                      length(sol.centerWorld - geom_.cameraPosition(fb.yaw, fb.pitch)),
-                      sol.theta * kRad2Deg, sol.reprojError);
-      } else {
-        std::snprintf(buf, sizeof(buf), "2 bars lit  frame=ring");
-      }
-      cv::putText(image, buf, center + cv::Point(-radius, radius + 20),
-                  cv::FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv::LINE_AA);
-
-      if (sol.state == 1 && sol.pnpValid) {
-        std::snprintf(buf, sizeof(buf), "PnP dx=%.1fcm err=%.1fpx",
-                      sol.poseDelta * 100.0, sol.pnpError);
-        cv::putText(image, buf, center + cv::Point(-radius, radius + 40),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.42, cv::Scalar(200, 200, 200), 1, cv::LINE_AA);
-      }
+      drawTargetZAxis(sol.centerWorld, sol.Rworld, stateColor(sol.state));
     }
 
     // 预测落点（橙）与实际描点（青）；两点之间的连线就是当前瞄准误差。
     if (decision.hasTarget) {
       const cv::Point pred(static_cast<int>(std::lround(decision.predU)),
                            static_cast<int>(std::lround(decision.predV)));
-      // 按定义：实际描点 = 目标 yaw/pitch 重投影点（expU/V），即相机光轴要瞄准的点；
-      // 主点 (cx,cy) 只作为“相机光轴当前方向”的参考。
       const cv::Point aim(static_cast<int>(std::lround(decision.expU)),
                           static_cast<int>(std::lround(decision.expV)));
-      const cv::Point expected(static_cast<int>(std::lround(decision.aimU)),
-                               static_cast<int>(std::lround(decision.aimV)));
       const cv::Scalar predColor(0, 140, 255);
       const cv::Scalar aimColor(255, 255, 0);
-      const cv::Scalar expColor(0, 255, 255);
-      cv::line(image, pred, expected, cv::Scalar(180, 180, 180), 1, cv::LINE_AA);
+      cv::line(image, pred, aim, cv::Scalar(180, 180, 180), 1, cv::LINE_AA);
       cv::circle(image, pred, 9, predColor, 2, cv::LINE_AA);
       cv::drawMarker(image, pred, predColor, cv::MARKER_CROSS, 12, 2, cv::LINE_AA);
       cv::circle(image, aim, 7, aimColor, 2, cv::LINE_AA);
       cv::drawMarker(image, aim, aimColor, cv::MARKER_CROSS, 10, 1, cv::LINE_AA);
-      cv::drawMarker(image, expected, expColor, cv::MARKER_TILTED_CROSS, 12, 2, cv::LINE_AA);
       cv::putText(image, "PRED", pred + cv::Point(10, -10), cv::FONT_HERSHEY_SIMPLEX, 0.45,
                   predColor, 1, cv::LINE_AA);
       cv::putText(image, "AIM", aim + cv::Point(10, 16), cv::FONT_HERSHEY_SIMPLEX, 0.45,
                   aimColor, 1, cv::LINE_AA);
-      cv::putText(image, "CAM AXIS", expected + cv::Point(10, -10), cv::FONT_HERSHEY_SIMPLEX, 0.4,
-                  expColor, 1, cv::LINE_AA);
     }
 
     // 图像中心准星（枪管方向）
