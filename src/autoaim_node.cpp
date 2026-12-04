@@ -606,7 +606,27 @@ private:
     lastImageT_ = tImage;
 
     // ---------------- 控制 ----------------
-    const AimDecision decision = controller_->update(solutions, tImage, dt, imageAge, fb);
+    AimDecision decision = controller_->update(solutions, tImage, dt, imageAge, fb);
+
+    // 解算器的瞬时 thetaPixel 在云台运动/检测抖动时会跳；显示与发布统一使用控制器
+    // 已平滑/外推的稳定极角 thetaEst，保证标注靶心不会在圆周上乱飘。
+    if (decision.hasTarget) {
+      const Vec3 stableCenter = geom_.targetCenter(decision.targetTheta);
+      const Mat3 stableFrame = geom_.targetFrame(decision.targetTheta);
+      const Vec3 stableNormal(stableFrame(0, 2), stableFrame(1, 2), stableFrame(2, 2));
+      for (auto &s : solutions) {
+        if (s.state == 1 &&
+            std::hypot(s.centerPx.x - decision.target.centerPx.x,
+                       s.centerPx.y - decision.target.centerPx.y) < 0.5) {
+          s.centerWorld = stableCenter;
+          s.Rworld = stableFrame;
+          s.normal = stableNormal;
+        }
+      }
+      decision.target.centerWorld = stableCenter;
+      decision.target.Rworld = stableFrame;
+      decision.target.normal = stableNormal;
+    }
 
     robomini_interfaces::msg::VisionToGimbal cmd;
     cmd.mode = decision.mode;
