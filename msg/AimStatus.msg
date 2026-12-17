@@ -12,10 +12,10 @@ float32 target_pitch    # 解算的目标俯仰（rad）
 float32 yaw_error       # target_yaw - current_yaw（rad）
 float32 pitch_error     # target_pitch - current_pitch（rad）
 
-float32 target_theta    # 待激活靶在旋转圆上的极角（rad）
+float32 target_theta    # 仅 HUD：由 PnP 靶心世界坐标反算的极角（rad，不参与控制）
 float32 distance        # 弹道解算使用的水平距离（m）
 float32 flight_time     # 弹丸飞行时间（s）
-float32 omega           # 目标角速度估计（rad/s）
+float32 omega           # 仅 HUD：由靶心世界速度换算的角速度（rad/s，不参与控制）
 
 float32 pixel_u          # 待激活靶中心像素
 float32 pixel_v

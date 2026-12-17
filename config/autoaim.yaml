@@ -67,7 +67,10 @@ robomini_autoaim:
     cluster_max_dist: 110.0
     max_cluster_span: 150.0
 
-    gimbal_state_delay: -0.06
+    # 图像内容对应的云台角时刻 = 图像时刻 + gimbal_state_delay。
+    # 2026-12-17 用 captures/sync_calib.py 在 CPU 渲染仿真中重标定：图像与接收时刻的
+    # 云台角最吻合（0~20ms），原 -0.06 会让运动中的 PnP 世界坐标产生 ~0.1m 假位移。
+    gimbal_state_delay: 0.0
     pose_gimbal_tau: 0.0    # 位姿解算相机角的低通时间常数（抑制云台抖动）
     publish_debug_mask: false
     annotated_every_n: 2

@@ -528,73 +528,44 @@ private:
     std::vector<TargetCluster> clusters;
     detector_->detect(image, clusters, publishDebugMask_ ? &debugMask_ : nullptr);
 
-    // 位姿解算用的相机位姿先做低通：云台晃动时实际关节角高频抖动，
-    // 若直接用于反投影，解出的 theta/center 会跟着震。固定靶时云台静止，
-    // 低通不会改变结果；运动靶只抑制抖动，不引入额外超前/滞后逻辑。
-    const double lpDt = (lastImageT_ > 0.0) ? clampd(tImage - lastImageT_, 1e-3, 0.1) : 1.0 / 30.0;
-    if (!havePoseGimbalLp_) {
-      poseGimbalYawLp_ = fb.yaw;
-      poseGimbalPitchLp_ = fb.pitch;
-      havePoseGimbalLp_ = true;
-    } else {
-      const double alpha = lpDt / (std::max(1e-3, poseGimbalTau_) + lpDt);
-      poseGimbalYawLp_ = wrapPi(poseGimbalYawLp_ + alpha * wrapPi(fb.yaw - poseGimbalYawLp_));
-      poseGimbalPitchLp_ += alpha * (fb.pitch - poseGimbalPitchLp_);
+    // 位姿解算用的相机位姿：默认直接用图像时刻的云台角（pose_gimbal_tau<=0），
+    // 这样 PnP 靶心世界坐标与图像曝光时刻一致；需要额外平滑时才做低通。
+    double poseYaw = fb.yaw;
+    double posePitch = fb.pitch;
+    if (poseGimbalTau_ > 1e-6) {
+      const double lpDt = (lastImageT_ > 0.0) ? clampd(tImage - lastImageT_, 1e-3, 0.1) : 1.0 / 30.0;
+      if (!havePoseGimbalLp_) {
+        poseGimbalYawLp_ = fb.yaw;
+        poseGimbalPitchLp_ = fb.pitch;
+        havePoseGimbalLp_ = true;
+      } else {
+        const double alpha = lpDt / (poseGimbalTau_ + lpDt);
+        poseGimbalYawLp_ = wrapPi(poseGimbalYawLp_ + alpha * wrapPi(fb.yaw - poseGimbalYawLp_));
+        poseGimbalPitchLp_ += alpha * (fb.pitch - poseGimbalPitchLp_);
+      }
+      poseYaw = poseGimbalYawLp_;
+      posePitch = poseGimbalPitchLp_;
     }
-    const Mat3 Rcam = geom_.cameraRotation(poseGimbalYawLp_, poseGimbalPitchLp_);
-    const Vec3 pcam = geom_.cameraPosition(poseGimbalYawLp_, poseGimbalPitchLp_);
+    const Mat3 Rcam = geom_.cameraRotation(poseYaw, posePitch);
+    const Vec3 pcam = geom_.cameraPosition(poseYaw, posePitch);
     lastCameraPos_ = pcam;
     std::vector<TargetSolution> solutions;
     solutions.reserve(clusters.size());
     for (const auto &cluster : clusters) {
       if (cluster.state == 1) {
+        // 待激活靶：4 灯条排序 PnP（x+y 升序 -> 固定左上/右上/左下/右下模型），
+        // 输出靶心世界坐标（PnP 相机坐标经 IMU 相机位姿变换）与 Z 轴。
+        // 不再使用圆约束 θ、单射分配或上一帧先验。
         TargetSolution sol;
-        // 只有“当前帧 4 根灯条完整 + 同一目标 + 上一帧也是完整解”时才用 theta 先验。
-        // 部分遮挡（3 根及以下）时位姿本身不可信，不能让它污染 lastTheta_，
-        // 否则遮挡恢复后局部搜索仍会被带进错误极小值。
-        const bool fullBars = cluster.bars.size() >= 4;
-        const bool sameTarget = haveLastPendingCenter_ &&
-            std::hypot(cluster.center.x - lastPendingCenter_.x,
-                       cluster.center.y - lastPendingCenter_.y) < 120.0;
-        double hint = -1.0;
-        double hintRange = 0.0;
-        if (fullBars && sameTarget && lastThetaT_ > 0.0 &&
-            tImage - lastThetaT_ < 0.4 && lastPoseGood_) {
-          hint = lastTheta_;
-          hintRange = 0.35;
-        }
-        if (poseSolver_->solve(cluster, Rcam, pcam, sol, hint, hintRange)) {
-          if (fullBars) {
-            lastTheta_ = sol.theta;
-            lastThetaT_ = tImage;
-            lastPoseGood_ = sol.reprojError < 12.0;
-            lastPendingCenter_ = cluster.center;
-            haveLastPendingCenter_ = true;
-          }
+        if (poseSolver_->solve(cluster, Rcam, pcam, sol)) {
           solutions.push_back(sol);
         }
       } else {
-        // 已激活靶：命中确认不需要完整位姿，但标注要画物体坐标系。
-        // 用“像素质心射线与旋转圆平面求交”得到该靶在圆上的极角，
-        // 再由规则几何得到靶面坐标系（X 切向 / Y 法向 / Z 径向），计算量很小。
+        // 已激活靶：命中确认只需要像素质心；不再做环上极角/靶面坐标系。
         TargetSolution sol;
         sol.state = 2;
         sol.barCount = static_cast<int>(cluster.bars.size());
         sol.centerPx = cluster.center;
-        const Vec3 ray = mul(Rcam, Vec3((cluster.center.x - cam_.cx) / cam_.fx,
-                                        (cluster.center.y - cam_.cy) / cam_.fy, 1.0));
-        if (std::abs(ray[1]) > 1e-6) {
-          const double tHit = (geom_.runeHub[1] - pcam[1]) / ray[1];
-          if (tHit > 0.0) {
-            const Vec3 pHit = pcam + tHit * ray;
-            sol.theta = wrap2Pi(std::atan2(pHit[2] - geom_.runeHub[2],
-                                           pHit[0] - geom_.runeHub[0]));
-            sol.centerWorld = geom_.targetCenter(sol.theta);
-            sol.Rworld = geom_.targetFrame(sol.theta);
-            sol.normal = mul(sol.Rworld, Vec3(0.0, 1.0, 0.0));
-            sol.frameValid = true;
-          }
-        }
         solutions.push_back(sol);
       }
     }
@@ -607,26 +578,6 @@ private:
 
     // ---------------- 控制 ----------------
     AimDecision decision = controller_->update(solutions, tImage, dt, imageAge, fb);
-
-    // 解算器的瞬时 thetaPixel 在云台运动/检测抖动时会跳；显示与发布统一使用控制器
-    // 已平滑/外推的稳定极角 thetaEst，保证标注靶心不会在圆周上乱飘。
-    if (decision.hasTarget) {
-      const Vec3 stableCenter = geom_.targetCenter(decision.targetTheta);
-      const Mat3 stableFrame = geom_.targetFrame(decision.targetTheta);
-      const Vec3 stableNormal(stableFrame(0, 2), stableFrame(1, 2), stableFrame(2, 2));
-      for (auto &s : solutions) {
-        if (s.state == 1 &&
-            std::hypot(s.centerPx.x - decision.target.centerPx.x,
-                       s.centerPx.y - decision.target.centerPx.y) < 0.5) {
-          s.centerWorld = stableCenter;
-          s.Rworld = stableFrame;
-          s.normal = stableNormal;
-        }
-      }
-      decision.target.centerWorld = stableCenter;
-      decision.target.Rworld = stableFrame;
-      decision.target.normal = stableNormal;
-    }
 
     robomini_interfaces::msg::VisionToGimbal cmd;
     cmd.mode = decision.mode;
@@ -776,8 +727,11 @@ private:
                " y=" + fmt(decision.target.centerWorld[1], 3) +
                " z=" + fmt(decision.target.centerWorld[2], 3) + " m",
            white);
-      line("target theta=" + fmt(decision.targetTheta * kRad2Deg, 1) + " deg  dist=" +
-               fmt(decision.distance, 2) + " m  omega=" + fmt(decision.omega, 2) + " rad/s",
+      line("target world: x=" + fmt(decision.target.centerWorld[0], 3) +
+               " z=" + fmt(decision.target.centerWorld[2], 3) +
+               "  yaw=" + fmt(decision.target.yaw * kRad2Deg, 2) +
+               " pitch=" + fmt(decision.target.pitch * kRad2Deg, 2) + " deg  dist=" +
+               fmt(decision.distance, 2) + " m",
            white);
       line("gimbal: yaw=" + fmt(curYawDeg, 2) + " -> " + fmt(yawDeg, 2) +
                "  pitch=" + fmt(curPitchDeg, 2) + " -> " + fmt(pitchDeg, 2) + " deg",
@@ -786,14 +740,10 @@ private:
                " deg  pitch=" + fmt(decision.pitch - fb.pitch, 4) + " rad  t_flight=" +
                fmt(decision.flightTime * 1000.0, 0) + " ms",
            white);
-      if (decision.target.pnpValid) {
-        line("pose solve: ring reproj=" + fmt(decision.target.reprojError, 2) + "px  PnP delta=" +
-                 fmt(decision.target.poseDelta * 100.0, 1) + "cm  PnP err=" +
-                 fmt(decision.target.pnpError, 2) + "px",
-             white);
-      } else {
-        line("pose solve: ring reproj=" + fmt(decision.target.reprojError, 2) + "px", white);
-      }
+      line("pose solve: PnP reproj=" + fmt(decision.target.reprojError, 2) +
+               "px  moving=" + (decision.moving ? "yes" : "no") +
+               "  omega(HUD)=" + fmt(decision.omega, 2) + " rad/s",
+           white);
     } else {
       line("searching for PENDING target...", yellow);
     }
@@ -814,8 +764,9 @@ private:
                 green, 1, cv::LINE_AA);
     cv::putText(image, "ACTIVE  = 2 bars lit", cv::Point(W - 300, 52), cv::FONT_HERSHEY_SIMPLEX, 0.5,
                 stateColor(2), 1, cv::LINE_AA);
-    cv::putText(image, "green ring = predicted aim point", cv::Point(W - 300, 74),
-                cv::FONT_HERSHEY_SIMPLEX, 0.45, cv::Scalar(160, 255, 160), 1, cv::LINE_AA);
+    cv::putText(image, "PRED = predicted impact, AIM = reprojected aim point",
+                cv::Point(W - 350, 74), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+                cv::Scalar(160, 255, 160), 1, cv::LINE_AA);
 
     if (publishDebugMask_ && !debugMask_.empty()) {
       cv::Mat small;
@@ -967,11 +918,6 @@ private:
   uint32_t refereeBalls_ = 0;
 
   Vec3 lastCameraPos_{0.0, 0.0, 0.0};
-  double lastTheta_ = 0.0;
-  double lastThetaT_ = -1.0;
-  bool lastPoseGood_ = false;
-  cv::Point2f lastPendingCenter_{0.0f, 0.0f};
-  bool haveLastPendingCenter_ = false;
   double poseGimbalTau_ = 0.08;
   bool havePoseGimbalLp_ = false;
   double poseGimbalYawLp_ = 0.0;

@@ -1,10 +1,14 @@
 // =============================================================================
 //  pose_solver.hpp — 待激活靶位姿解算
 //
-//  4 灯条排序 PnP：
-//    pending 靶的 4 个灯条中心按像素 x+y 排序后，与固定的菱形模型点
-//    （靶面系 X=径向、Y=切向、Z=外法向）一一对应，用 IPPE 解算靶面 6DoF
-//    位姿，再用 LM 精化；输出靶心世界坐标与靶面 Z 轴（外法向）。
+//  4 灯条排序 PnP（队伍确认版）：
+//    pending 靶的 4 个灯条中心按像素 x+y 升序取点，与固定模型点
+//    左上/右上/左下/右下（靶面系 X 右 / Y 上 / Z 指向云台）一一对应，
+//    用 IPPE 解算靶面 6DoF 位姿，再用 LM 精化；输出靶心世界坐标、
+//    世界速度所需的稳定靶心、以及靶面 Z 轴（外法向朝云台）。
+//    不再使用圆约束 θ、单射分配，也不用环上极角计算世界坐标。
+//
+//  目标 yaw/pitch 定义为“枪口 -> 靶心”的方位角（不含弹道补偿）。
 //
 //  世界坐标 -> 相机：p_cam = R_cam^T * (p_world - t_cam)
 // =============================================================================
@@ -26,6 +30,7 @@ namespace robomini_autoaim
  *
  * 主结果（centerWorld/Rworld/normal/reprojError）由 4 灯条排序 PnP 给出；
  * pnp_* 字段与主结果一致，保留供 HUD/调试使用。
+ * theta 不再由本解算器输出（恒 0），上游预测也不依赖它。
  */
 struct TargetSolution
 {
@@ -33,12 +38,12 @@ struct TargetSolution
   int barCount = 0;                    ///< 参与解算的灯条数
   cv::Point2f centerPx{0.0f, 0.0f};    ///< 靶面中心像素
 
-  double theta = 0.0;                  ///< @deprecated 本解算器不再输出；保留供上游像素环节写入
-  Vec3 centerWorld{0.0, 0.0, 0.0};     ///< 靶心世界坐标（m）
-  Mat3 Rworld = Mat3::eye();           ///< 靶面->世界旋转（X 径向 / Y 切向 / Z 外法向）
+  double theta = 0.0;                  ///< @deprecated 恒 0，不再参与解算/预测
+  Vec3 centerWorld{0.0, 0.0, 0.0};     ///< 靶心世界坐标（m，PnP 相机坐标经 IMU 相机位姿变换得到）
+  Mat3 Rworld = Mat3::eye();           ///< 靶面->世界旋转（Z 为外法向；X/Y 由 PnP 面内方向决定，不要求指向）
   Vec3 normal{0.0, 0.0, 0.0};          ///< 靶面外法向（世界，即 Rworld 的 Z 轴，指向云台）
-  double yaw = 0.0;                    ///< 枪口->靶心视线偏航（rad，世界系，已减 baseYaw）
-  double pitch = 0.0;                  ///< 枪口->靶心视线俯仰（rad，上正，不含弹道补偿）
+  double yaw = 0.0;                    ///< 枪口->靶心方位偏航（rad，世界系，已减 baseYaw）
+  double pitch = 0.0;                  ///< 枪口->靶心方位俯仰（rad，上正，不含弹道补偿）
   double reprojError = 0.0;            ///< PnP 灯条重投影 RMS（px）
   bool frameValid = false;             ///< 是否已得到可用于绘制坐标系的靶面位姿
 
@@ -49,7 +54,7 @@ struct TargetSolution
   double poseDelta = 0.0;              ///< 与 PnP 靶心距离差（m；主结果即 PnP，恒 0）
 
   std::vector<cv::Point2f> observed;   ///< 参与解算的灯条中心（调试）
-  std::vector<int> assignment;         ///< 排序后的观测索引 -> 模型灯条索引（调试）
+  std::vector<int> assignment;         ///< 观测索引顺序：order[k] 对应模型第 k 点（调试）
 };
 
 /**
@@ -84,7 +89,8 @@ public:
    * @brief 解算一个待激活靶的位姿（4 灯条排序 PnP）。
    *
    * 仅 pending（state==1）且恰好 4 根灯条时返回 true；
-   * 4 个观测中心按像素 x+y 排序后与固定菱形模型点对应，IPPE 求靶面位姿。
+   * 4 个观测中心按像素 x+y 升序与模型点（左上/右上/左下/右下）对应，
+   * IPPE+LM 求靶心世界坐标与 Z 轴；x+y 顺序无法构成刚体解时退回固定绕序。
    *
    * @param cluster   靶聚类（灯条中心/方向）
    * @param Rcam      相机->世界旋转

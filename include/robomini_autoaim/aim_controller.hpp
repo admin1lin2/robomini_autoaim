@@ -10,11 +10,11 @@
 //
 //  设计说明：
 //    * 控制器只依赖视觉结果（TargetSolution）与云台反馈，不依赖裁判状态；
-//    * 静止靶与运动靶采用两套略有差异的瞄准策略：
-//        - 静止靶：世界坐标弹道解算 + 云台停稳后更新，精度最高；
-//        - 运动靶：yaw 用像素误差视觉伺服，pitch 用“预测目标位置 + 世界弹道”
-//          以消除垂直方向的像素伺服过冲；
-//    * 所有云台指令都经过一阶平滑 + 速度/加速度限幅 + 死区，避免抖动。
+//    * 预测落点（世界坐标）：静止靶 = 靶心低通；运动靶 = 靶心世界坐标 +
+//      目标世界速度 ×（图像时延 + 处理时延 + 弹丸飞行时间）；
+//    * 目标世界速度由 PnP 靶心世界坐标的历史做线性回归得到，不再使用环上 θ/ω；
+//    * 实际描点 = 预测落点按解算出的 yaw/pitch 重投影到相机的像素点；
+//    * 云台指令 = 抛物线反解的目标 yaw/pitch + 差分速度/加速度前馈。
 // =============================================================================
 #pragma once
 
@@ -140,30 +140,31 @@ struct AimDecision
 {
   int mode = 1;                ///< 0/1/2，语义与 VisionToGimbal.mode 相同
   bool hasTarget = false;      ///< 本帧是否存在待激活靶
+  bool moving = false;         ///< 当前是否按运动靶（世界速度）预测
   bool fire = false;           ///< 本帧是否开火
   double yaw = 0.0;            ///< 云台偏航指令（rad）
   double pitch = 0.0;          ///< 云台俯仰指令（rad）
   double yawVel = 0.0;         ///< 偏航速度前馈（rad/s）
   double pitchVel = 0.0;       ///< 俯仰速度前馈（rad/s）
 
-  double targetTheta = 0.0;    ///< 待激活靶在旋转圆上的极角（rad）
-  double eu = 0.0;             ///< 目标中心相对期望瞄准点的像素 u 误差
-  double ev = 0.0;             ///< 目标中心相对期望瞄准点的像素 v 误差
+  double targetTheta = 0.0;    ///< 仅 HUD：靶心世界坐标对应的环上极角（rad，不参与控制）
+  double eu = 0.0;             ///< 预测落点像素 - 实际描点像素（u）
+  double ev = 0.0;             ///< 预测落点像素 - 实际描点像素（v）
   double vDes = 0.0;           ///< 期望瞄准像素 v
-  double leadYaw = 0.0;        ///< 偏航提前量（rad）
-  double leadPitch = 0.0;      ///< 俯仰提前量（rad）
+  double leadYaw = 0.0;        ///< 偏航提前量（rad，预留）
+  double leadPitch = 0.0;      ///< 俯仰提前量（rad，预留）
   double distance = 0.0;       ///< 目标距离（m）
   double flightTime = 0.0;     ///< 弹丸飞行时间（s）
   double predLead = 0.0;       ///< 预测点/瞄准使用的提前时间（s，含图像时延）
-  double omega = 0.0;          ///< 目标角速度估计（rad/s）
+  double omega = 0.0;          ///< 仅 HUD：由世界速度换算的角速度（rad/s，不参与控制）
   double yawAcc = 0.0;         ///< 偏航角加速度（rad/s²）
   double pitchAcc = 0.0;       ///< 俯仰角加速度（rad/s²）
   double predU = 0.0;          ///< 预测落点像素 u
   double predV = 0.0;          ///< 预测落点像素 v
-  double aimU = 0.0;           ///< 实际描点（相机光轴）像素 u
-  double aimV = 0.0;           ///< 实际描点（相机光轴）像素 v
-  double expU = 0.0;           ///< 目标 yaw/pitch 下的实际落点像素 u
-  double expV = 0.0;           ///< 目标 yaw/pitch 下的实际落点像素 v
+  double aimU = 0.0;           ///< 实际描点像素 u（= 预测落点按 yaw/pitch 重投影）
+  double aimV = 0.0;           ///< 实际描点像素 v
+  double expU = 0.0;           ///< 同 aimU（兼容旧字段）
+  double expV = 0.0;           ///< 同 aimV（兼容旧字段）
   int alignedFrames = 0;       ///< 已连续稳定对准的帧数
   std::string state = "ACQUIRE";  ///< ACQUIRE / TRACK / FIRE
 
@@ -250,15 +251,6 @@ public:
 
 private:
   /**
-   * @brief 判断新角度是否偏离预测值超过门限（用于目标切换检测）。
-   * @param theta     当前测量角度（rad）
-   * @param predicted 预测角度（rad）
-   * @param gate      门限（rad）
-   * @return true 表示可视为新目标
-   */
-  static bool isNewTargetAngle(double theta, double predicted, double gate);
-
-  /**
    * @brief 云台指令整形：死区 + 一阶平滑 + 速度/加速度限幅。
    *
    * 该函数是抑制云台抖动的核心：
@@ -279,23 +271,17 @@ private:
   LauncherGeometry geom_;       ///< 发射架/能量机关几何
   CameraIntrinsics cam_;        ///< 相机内参
 
-  // ---- 目标跟踪 / 角速度估计 ----
+  // ---- 目标跟踪 / 世界速度估计 ----
   bool havePrevPending_ = false;   ///< 上一帧是否有待激活靶
-  double prevTheta_ = 0.0;         ///< 上一帧靶极角（rad）
   double prevT_ = 0.0;             ///< 上一帧时刻（s）
   cv::Point2f prevPendingPx_{0.0f, 0.0f};  ///< 上一帧靶中心像素
+  Vec3 prevCenterWorld_{0.0, 0.0, 0.0};    ///< 上一帧 PnP 靶心世界坐标
   double lastSeenT_ = -1.0;        ///< 最近一次看到靶的时刻（s）
-  double omega_ = 0.0;             ///< 能量机关角速度估计（rad/s）
-  bool omegaValid_ = false;        ///< 角速度估计是否有效
-  double lastOmegaT_ = -1.0;       ///< 最近一次角速度更新的时刻（s）
-
-  // ---- 靶世界位置/速度的稳定估计（避免云台晃动经位姿反馈到预测点） ----
-  bool haveThetaEst_ = false;      ///< 是否已初始化稳定极角估计
-  double thetaEst_ = 0.0;          ///< 稳定极角估计（rad，按角速度外推，缓慢修正）
-  double omegaEst_ = 0.0;          ///< 稳定角速度估计（rad/s）
-  double thetaEstT_ = 0.0;         ///< 稳定极角估计的更新时间（s）
-  std::deque<std::pair<double, double>> thetaHist_;  ///< 位姿可信时的 (t, theta) 采样
-  double lastThetaRegressT_ = -1.0; ///< 上次角速度回归时刻
+  std::deque<std::pair<double, Vec3>> centerHist_;  ///< 位姿可信时的 (t, 靶心世界坐标) 采样
+  Vec3 worldVel_{0.0, 0.0, 0.0};   ///< 靶心世界速度估计（m/s；y 分量为 0）
+  bool haveWorldVel_ = false;      ///< 世界速度估计是否有效
+  double lastWorldVelT_ = -1.0;    ///< 最近一次世界速度更新的时刻（s）
+  bool movingMode_ = false;        ///< 运动靶/静止靶状态（带迟滞，避免抖动切换）
 
   // ---- 当前靶射击管理 ----
   double targetStartT_ = 0.0;      ///< 当前靶首次被看到的时刻（s）
