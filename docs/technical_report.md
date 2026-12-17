@@ -315,9 +315,12 @@ fixed → random_fixed → small → big）：
 | random_fixed | 5/5 | 5 | 200（40/发） | 350 |
 | small | 5/5 | 5 | 250（50/发） | 600 |
 
+`/score`：`total=600`、`mode_hits=[5,5,5,0]`、`balls_fired=15`（15 发 15 中）；
+`/autoaim/aim_status` 858 帧：FIRE 15 帧（每次开火 1 帧）、TRACK 740、ACQUIRE 103。
+
 * 视频：`demo/full_flow1.mp4`（全流程）；`demo/small_pnp1.mp4`（small 单独 5/5、250 分）；
 * fixed 25 s 抽测 4/4（120，时长不足）；small 单独复测 5/5；进入 big 后节点按配置停止；
-* 节点视觉命中计数在阶段切换时漏计（600 分对应 15 命中，节点计数约 12），以 `/score` 为准；
+* 15 发 15 中（600 分）；节点视觉命中计数 13（阶段切换时漏计 2 次），以 `/score` 为准；
 * 运动靶：预测落点位于靶标运动方向前方（PRED 在靶心前方），AIM 为其重投影；
   云台提前指向预测落点，5 发 5 中。
 
