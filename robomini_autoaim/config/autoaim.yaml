@@ -1,0 +1,90 @@
+# ROBOMINI 2027 机甲杯 —— 能量机关视觉自瞄参数
+#
+# 说明：
+#   * 几何参数与官方仿真模型一致，并按图像重投影验证过；
+#   * 实车部署时把 camera_offset / pitch_axis_z / pitch_link_z / rune_* 换成实测标定值即可；
+#   * 所有长度单位 m，角度单位 rad（参数名带 _deg 的除外）。
+robomini_autoaim:
+  ros__parameters:
+    side: blue
+
+    # ---- 发射架/云台安装 ----
+    base_pose: [0.0, -2.07, 0.31]      # 会被 side 覆盖
+    camera_offset: [0.0, 0.036, 0.075] # 相机光心在 pitch_link 系
+    muzzle_offset: [0.0, 0.095, 0.0]   # 枪口在 pitch_link 系
+    yaw_offset_z: 0.04                 # yaw_link 相对 base_link 的 z 偏置
+    pitch_axis_z: 0.29                 # pitch 轴在 yaw_link 系 z
+    pitch_link_z: 0.145                # pitch_link 在 yaw_link 系 z
+
+    # ---- 弹道 ----
+    bullet_speed: 12.0                 # 与仿真 fire_speed 一致
+    gravity: 9.8
+
+    # ---- 能量机关几何 ----
+    rune_radius: 0.35
+    bar_offset: 0.0475
+    bar_face_offset: 0.007
+    # rune_hub 由 side 自动设置（blue: [0,-0.116,0.928]）
+
+    # ---- 控制 ----
+    enable_fire: true
+    lead: true               # 运动提前量（让弹丸落在标靶中心附近）
+    latency: 0.04
+    fire_tolerance_deg: 0.7
+    fire_tolerance_moving_deg: 2.2
+    fire_pixel_tolerance: 15.0
+    fire_pixel_tolerance_moving: 45.0
+    max_cmd_rate: 1.2
+    max_cmd_rate_moving: 1.8
+    # 云台指令整形：死区 + 一阶平滑 + 加速度限幅（抑制抖动）
+    cmd_deadband_deg: 0.15
+    cmd_time_constant: 0.10
+    cmd_max_accel: 5.0
+    max_shots_per_target: 4
+    single_shot: true        # 单发点射：每次只发 1 颗，冷却后再评估
+    shot_cooldown: 1.00      # 点射冷却（s），覆盖飞行+判定+视觉确认
+    fire_stable_frames: 10   # 实际描点连续稳定对准多少帧后才允许开火
+    switch_guard: 2.7
+    # 官方状态机在 small 4/5 时可能卡死：检测到后直接停止程序
+    stop_on_small_stuck: true
+    stop_on_big: true
+    small_stuck_time: 0.8
+    static_omega: 0.12
+    max_reproj_omega: 8.0
+    yaw_offset_deg: 0.0
+    pitch_offset_deg: 0.0
+    acquire_pitch: 0.30
+    scan_yaw_amp: 0.10
+    scan_yaw_rate: 0.9
+    scan_pitch_amp: 0.08
+    scan_pitch_rate: 0.55
+
+    # ---- 检测 ----
+    min_area: 35
+    max_area: 4000
+    cluster_len_factor: 3.2
+    cluster_min_dist: 28.0
+    cluster_max_dist: 110.0
+    max_cluster_span: 150.0
+
+    # 图像内容对应的云台角时刻 = 图像时刻 + gimbal_state_delay。
+    # 2026-12-17 用 captures/sync_calib.py 在 CPU 渲染仿真中重标定：图像与接收时刻的
+    # 云台角最吻合（0~20ms），原 -0.06 会让运动中的 PnP 世界坐标产生 ~0.1m 假位移。
+    gimbal_state_delay: 0.0
+    pose_gimbal_tau: 0.0    # 位姿解算相机角的低通时间常数（抑制云台抖动）
+    publish_debug_mask: false
+    annotated_every_n: 2
+    fps_log_period: 5.0
+
+camera_view:
+  ros__parameters:
+    display: true
+    show_raw: true
+    show_annotated: true
+    record_path: ""
+    record_fps: 15.0
+    record_width: 640
+    record_height: 360
+    record_max_frames: 0
+    record_decimation: 1
+    display_scale: 1.0
