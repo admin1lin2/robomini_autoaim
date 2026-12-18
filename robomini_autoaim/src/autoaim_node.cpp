@@ -386,6 +386,15 @@ private:
     }
     latestGimbal_ = s;
     haveGimbal_ = true;
+    // 测量开火指令 -> 弹丸出膛的仿真时延：发弹计数增加时，用样本时刻减去开火时刻。
+    if (fireCmdPending_ && s.count != fireCmdCount_) {
+      const double d = s.t - fireCmdT_;
+      if (d >= 0.0 && d < 1.5) {
+        fireDelay_ = haveFireDelay_ ? 0.5 * fireDelay_ + 0.5 * d : d;
+        haveFireDelay_ = true;
+      }
+      fireCmdPending_ = false;
+    }
   }
 
   /**
@@ -502,9 +511,20 @@ private:
     if (tImage <= 0.0) {
       tImage = now().seconds();
     }
-    double imageAge = now().seconds() - tImage;
-    if (imageAge < 0.0 || imageAge > 0.5) {
-      imageAge = 0.0;
+    // 仿真速率估计（仿真时间/墙钟时间）：用于未见发射反馈前估算发射管线时延。
+    {
+      const double wallNow =
+          std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+      if (lastWallT_ > 0.0 && lastImageT_ > 0.0 && wallNow > lastWallT_ && tImage > lastImageT_) {
+        const double r = (tImage - lastImageT_) / (wallNow - lastWallT_);
+        if (r > 0.02 && r < 3.0) {
+          simRate_ = (simRate_ > 0.02) ? 0.9 * simRate_ + 0.1 * r : r;
+        }
+      }
+      lastWallT_ = wallNow;
+    }
+    if (fireCmdPending_ && fireCmdT_ > 0.0 && now().seconds() - fireCmdT_ > 1.5) {
+      fireCmdPending_ = false;  // 超时未看到发弹反馈，丢弃本次测量
     }
 
     GimbalSample gimbalSample;
@@ -582,7 +602,21 @@ private:
     lastImageT_ = tImage;
 
     // ---------------- 控制 ----------------
+    // 图像时刻到本帧决策的仿真时延：在检测+位姿解算之后测量，自动包含处理耗时。
+    double imageAge = clampd(now().seconds() - tImage, 0.0, 0.6);
+    // 发射管线时延（开火指令 -> 弹丸出膛）：已测量则用测量值；未测量时按
+    // 仿真速率 × 典型墙钟延迟 0.10 s 估算，保证换 launch 方式/帧率时首发的提前量。
+    if (!haveFireDelay_) {
+      const double rate = (simRate_ > 0.02) ? simRate_ : 0.2;
+      fireDelay_ = clampd(rate * 0.10, 0.0, 0.30);
+    }
+    fb.fireDelay = fireDelay_;
     AimDecision decision = controller_->update(solutions, tImage, dt, imageAge, fb);
+    if (decision.fire) {
+      fireCmdPending_ = true;
+      fireCmdT_ = now().seconds();
+      fireCmdCount_ = latestGimbal_.count;
+    }
 
     robomini_interfaces::msg::VisionToGimbal cmd;
     cmd.mode = decision.mode;
@@ -907,6 +941,17 @@ private:
     msg.distance = static_cast<float>(decision.distance);
     msg.flight_time = static_cast<float>(decision.flightTime);
     msg.omega = static_cast<float>(decision.omega);
+    msg.image_age = static_cast<float>(decision.imageAge);
+    msg.t_impact = static_cast<float>(decision.predLead);
+    msg.moving = decision.moving;
+    msg.world_vel_x = static_cast<float>(decision.worldVelX);
+    msg.world_vel_z = static_cast<float>(decision.worldVelZ);
+    msg.impact_x = static_cast<float>(decision.impactX);
+    msg.impact_z = static_cast<float>(decision.impactZ);
+    msg.pred_u = static_cast<float>(decision.predU);
+    msg.pred_v = static_cast<float>(decision.predV);
+    msg.aim_u = static_cast<float>(decision.aimU);
+    msg.aim_v = static_cast<float>(decision.aimV);
     msg.firing = decision.fire;
     msg.shots_total = controller_->shotsTotal();
     msg.shots_target = controller_->shotsTarget();
@@ -934,6 +979,14 @@ private:
   uint64_t recordCounter_ = 0;
   cv::VideoWriter video_;
   double gimbalStateDelay_ = -0.06;
+  // 发射管线时延（开火指令 -> 弹丸出膛，仿真时间）测量与仿真速率估计
+  bool haveFireDelay_ = false;       ///< 是否已有实测 fireDelay_
+  double fireDelay_ = 0.0;           ///< 最近测量/估算的发射管线时延（s，仿真时间）
+  bool fireCmdPending_ = false;      ///< 已下发开火、等待发弹计数反馈
+  double fireCmdT_ = -1.0;           ///< 下发开火指令的时刻（仿真时间）
+  uint16_t fireCmdCount_ = 0;        ///< 下发开火时的累计发弹数
+  double simRate_ = 0.0;             ///< 仿真速率（仿真时间/墙钟时间）估计
+  double lastWallT_ = -1.0;          ///< 上一帧图像处理时的墙钟时间（s）
 
   std::unique_ptr<LightDetector> detector_;
   std::unique_ptr<PoseSolver> poseSolver_;

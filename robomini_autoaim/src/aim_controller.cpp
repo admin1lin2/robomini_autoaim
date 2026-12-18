@@ -432,7 +432,13 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
                                         params_.yawOffsetDeg * kDeg2Rad,
                                         params_.pitchOffsetDeg * kDeg2Rad);
   const double flightTime = aimAtNow.ok ? aimAtNow.flightTime : 0.16;
-  const double tImpact = clampd(imageAge, 0.0, 0.15) + params_.latency + flightTime;
+  // 总提前时间 = 图像时刻到本帧决策的仿真时延（节点在检测/解算之后测量，含处理耗时）
+  //           + 处理/舵机余量 latency
+  //           + 弹丸飞行时间
+  //           + 开火指令 -> 弹丸出膛的仿真时延（节点由 bullet_count 反馈测量；
+  //             该时延是墙钟时间按仿真速率折算，随仿真快慢/启动方式变化，必须计入）。
+  const double fireDelay = std::max(0.0, gimbal.fireDelay);
+  const double tImpact = clampd(imageAge, 0.0, 0.45) + params_.latency + flightTime + fireDelay;
 
   // 预测落点：
   //   运动靶 = 靶心世界坐标 + 靶心世界速度 × 总提前时间；
@@ -450,6 +456,12 @@ AimDecision AimController::update(const std::vector<TargetSolution> &targets,
     }
     impactWorld = fixedCenterLp_;
   }
+
+  out.imageAge = imageAge;
+  out.impactX = impactWorld[0];
+  out.impactZ = impactWorld[2];
+  out.worldVelX = worldVel_[0];
+  out.worldVelZ = worldVel_[2];
 
   // 抛物线（低速平射解）反解：云台需要指向预测落点的目标 yaw/pitch。
   const AimSolution aimImpact = solveAim(geom_, impactWorld, gimbal.yaw, gimbal.pitch,

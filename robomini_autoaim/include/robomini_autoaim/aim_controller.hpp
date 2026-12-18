@@ -131,6 +131,7 @@ struct GimbalFeedback
   double yawVel = 0.0;         ///< 云台偏航角速度（rad/s）
   double pitchVel = 0.0;       ///< 云台俯仰角速度（rad/s）
   uint16_t bulletCount = 0;    ///< 累计发弹数（uint16，会回绕）
+  double fireDelay = 0.0;      ///< 开火指令 -> 弹丸出膛的仿真时间（s；节点测量/估算）
 };
 
 /**
@@ -156,6 +157,11 @@ struct AimDecision
   double distance = 0.0;       ///< 目标距离（m）
   double flightTime = 0.0;     ///< 弹丸飞行时间（s）
   double predLead = 0.0;       ///< 预测点/瞄准使用的提前时间（s，含图像时延）
+  double imageAge = 0.0;       ///< 图像采集到处理时刻的仿真时延（s）
+  double impactX = 0.0;        ///< 预测落点世界坐标 x（m）
+  double impactZ = 0.0;        ///< 预测落点世界坐标 z（m）
+  double worldVelX = 0.0;      ///< 靶心世界速度估计 x（m/s）
+  double worldVelZ = 0.0;      ///< 靶心世界速度估计 z（m/s）
   double omega = 0.0;          ///< 仅 HUD：由世界速度换算的角速度（rad/s，不参与控制）
   double yawAcc = 0.0;         ///< 偏航角加速度（rad/s²）
   double pitchAcc = 0.0;       ///< 俯仰角加速度（rad/s²）

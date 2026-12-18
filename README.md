@@ -23,7 +23,7 @@ submission/                        ← Git 仓库根目录（版本管理，远�
 ├── technical_report.pdf           技术报告（含原理、公式、实验与截图）
 ├── technical_report.md            技术报告 Markdown 源
 ├── autoaim_demo.mp4               2026-12-18 全流程（fixed→random_fixed→small→big 停止，600 分）
-├── autoaim_small_demo.mp4         small 阶段单独复测（5/5，250 分）
+├── autoaim_small_demo.mp4         small 阶段单独复测（5/5，250 分；含管线时延补偿）
 ├── screenshots/
 │   ├── 01_fixed_states.png        fixed：3 个 ACTIVE + 1 个 PENDING 状态标注
 │   ├── 02_random_fixed_states.png random_fixed：3 个 ACTIVE + 1 个 PENDING
@@ -77,7 +77,7 @@ ros2 launch robomini_autoaim autoaim.launch.py display:=false record:=true \
 
 ## 实测结果（官方仿真，蓝方，auto 分值，unlimited 弹量）
 
-2026-12-18 一次启动全流程（auto_advance，含状态标注与切靶防飘修复）：
+2026-12-18 一次启动全流程（auto_advance，含状态标注、切靶防飘与管线时延补偿）：
 
 | 阶段 | 命中 | 用弹 | 阶段得分 | 累计 |
 |---|---|---|---|---|
@@ -88,9 +88,11 @@ ros2 launch robomini_autoaim autoaim.launch.py display:=false record:=true \
 
 * `/score`：`total=600`、`mode_hits=[5,5,5,0]`、`balls_fired=15`（**15 发 15 中**）；
 * 视频：`autoaim_demo.mp4`（全流程）；`autoaim_small_demo.mp4`（small 单独 5/5、250 分）；
-* 节点视觉命中计数在阶段切换时漏计 2 次（13/15），得分以裁判 `/score` 为准；
+* 节点视觉命中计数在阶段切换时漏计 1 次（14/15），得分以裁判 `/score` 为准；
 * 切靶预测：fixed/random_fixed 阶段世界速度估计恒为 0（`|omega|` 均值/最大 0.00/0.00），
-  切靶后预测落点不再乱飘；small 阶段 `|omega|` 均值 0.33、最大 0.96 rad/s；
+  切靶后预测落点不再乱飘；small 阶段 `|omega|` 均值 0.35、最大 0.97 rad/s；
+* 独立启动 vs bringup（small 各 22 s）：均 3/3；`imageAge≈0.03 s`、`tImpact≈0.25 s`、
+  `fireDelay≈0.02–0.03 s`、预测落点前移 ≈7.1–7.5 cm 一致，无独立启动滞后；
 * 进入 big 后节点按队伍要求 `rclcpp::shutdown()` 停止，launch 同步退出；
 * 本机无 GPU 时仿真 CPU 渲染约 5–10 Hz、图像处理约 25–35 ms/帧。
 
@@ -106,10 +108,14 @@ ros2 launch robomini_autoaim autoaim.launch.py display:=false record:=true \
   对应时回退固定绕序（非最优单射）；目标 yaw/pitch 为“枪口→靶心”方位角；
 * **时间同步**：`scripts/sync_calib.py` 重标定 `gimbal_state_delay=0.0`，消除云台运动时
   PnP 世界坐标 ~0.1 m 的径向假漂移；
-* **预测落点**：静止靶 = PnP 靶心 0.30 s 低通；运动靶 = 靶心 + 世界速度 ×（图像时延 +
-  处理时延 + 飞行时间）。世界速度由 PnP 靶心世界坐标 0.8 s 回归：至少 4 样本且**时间
-  跨度 ≥0.55 s**、**云台已对准目标**（误差和 <0.08 rad）且云台角速度 <1.5 rad/s 才采样，
-  0.15 m 跳变清窗，速度迟滞 0.14/0.07 m/s（**切靶/调转阶段不采样，避免假速度使预测点乱飘**）；
+* **预测落点**：静止靶 = PnP 靶心 0.30 s 低通；运动靶 = 靶心 + 世界速度 ×
+  `tImpact = imageAge(决策时刻) + latency(0.04) + flightTime + fireDelay`，其中
+  `imageAge` 在检测/解算后按仿真时间测量（含处理耗时），`fireDelay` 由 `bullet_count`
+  反馈测量（开火→出膛的仿真时延；首次按仿真速率×0.10 s 估算）——两项均随仿真速率/
+  launch 方式变化，计入后独立启动与 bringup 的提前量一致；
+  世界速度由 PnP 靶心世界坐标 0.8 s 回归：至少 4 样本且**时间跨度 ≥0.55 s**、**云台已
+  对准目标**（误差和 <0.08 rad）且云台角速度 <1.5 rad/s 才采样，0.15 m 跳变清窗，
+  速度迟滞 0.14/0.07 m/s（**切靶/调转阶段不采样，避免假速度使预测点乱飘**）；
 * **实际描点与开火**：预测落点按抛物线反解的 yaw/pitch 重投影到相机；当前预测像素追上
   实际描点并连续稳定 10 帧后开火（静止 15 px / 运动 45 px），单发点射、冷却 1.0 s、
   单靶最多 4 发、运动靶切换前 2.7 s 停火；
@@ -120,7 +126,7 @@ ros2 launch robomini_autoaim autoaim.launch.py display:=false record:=true \
 
 * 4 灯条关联要求 4 根完整；遮挡到 3 根时 pending 短暂消失（未实现 P3P）；
 * `x+y` 读序在靶面滚转使中间两点交换时构成镜像对应，已用固定绕序回退；
-* 图像/云台时延为固定标定值，换渲染环境或实车需重新标定；
+* 图像/云台时延（`gimbal_state_delay`）为固定标定值，换渲染环境或实车需重新标定；
 * 节点视觉命中计数在阶段切换瞬间可能漏计，得分以 `/score` 为准。
 
 ## 版本管理
