@@ -1,0 +1,9 @@
+# 构建/运行产物（本仓库只保存源码、文档与演示材料）
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+build/
+install/
+log/
+*.tmp
