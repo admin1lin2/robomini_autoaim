@@ -47,7 +47,6 @@ robomini_autoaim:
     switch_guard: 2.7
     # 官方状态机在 small 4/5 时可能卡死：检测到后直接停止程序
     stop_on_small_stuck: true
-    stop_on_big: true
     small_stuck_time: 0.8
     static_omega: 0.12
     max_reproj_omega: 8.0

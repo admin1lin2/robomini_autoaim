@@ -151,9 +151,9 @@ ros2 run rqt_image_view rqt_image_view /autoaim/annotated
    标签——`PENDING / 4 bars lit`（绿）、`ACTIVE / 2 bars lit`（黄）；待激活靶额外画 PnP
    靶心与靶面 Z 轴（指向云台）；并画预测落点（橙，PRED）/实际描点（青，AIM）与连线；
    OFF 靶无灯条不绘制，右上角图例说明。HUD 显示世界坐标、PnP 误差、移动标志、发弹/命中计数。
-8. **终止条件**（按队伍要求）：不处理 big；检测到 small 阶段官方状态机死局
-   （4 已激活/1 熄灭/0 pending）持续 0.8 s 或进入 big 时，直接停止程序。
-   `/rune/state`、`/score` 仅用于 HUD 与停止监测，不参与瞄准/开火。
+8. **终止条件**：检测到 small 阶段官方状态机死局（4 已激活/1 熄灭/0 pending）持续
+   0.8 s 时直接停止程序；**big 模式已解除限制、不再停止**，按通用瞄准链路继续跟踪/开火
+   （未针对 big 做专门调参）。`/rune/state`、`/score` 仅用于 HUD 与停止监测，不参与瞄准/开火。
 
 ## 6. 测试结果
 
@@ -165,14 +165,17 @@ fixed → random_fixed → small → big；含状态标注、切靶防飘与管�
 | fixed | 5/5 | 5 | 150（30/发） | 150 |
 | random_fixed | 5/5 | 5 | 200（40/发） | 350 |
 | small | 5/5 | 5 | 250（50/发） | 600 |
+| big（解除限制抽测） | 4/4 | 4 | 240（60/发） | 840 |
 
-`/score`：`total=600`、`mode_hits=[5,5,5,0]`、`balls_fired=15`（15 发 15 中）；节点状态采样 905 帧：
-FIRE 15 帧（每次开火 1 帧）、视觉命中计数 14（阶段切换漏计 1 次）。
+`/score`（full_flow4）：`total=600`、`mode_hits=[5,5,5,0]`、`balls_fired=15`（15 发 15 中）；
+`/score`（big_test1，运行 140 s 并在 big 继续）：`total=840`、`mode_hits=[5,5,5,4]`、
+`balls_fired=19`，节点全程未因 big 停止（由测试脚本结束）；big 参数 a≈0.986、ω≈1.977 rad/s。
 
-* 视频：`demo/full_flow4.mp4`（全流程）、`demo/small_fix3.mp4`（small 单独 5/5、250 分）；
+* 视频：`demo/full_flow4.mp4`（全流程至 600）、`demo/big_test1.mp4`（全流程并继续打 big，840 分）、
+  `demo/small_fix3.mp4`（small 单独 5/5、250 分）；
 * 切靶预测：fixed/random_fixed 阶段世界速度估计恒为 0（`|omega|` 均值/最大 0.00/0.00），
   切靶后预测落点不再乱飘；small 阶段 `|omega|` 均值 0.35、最大 0.97 rad/s（真实约 1.05）；
-* small 单独复测 5/5（250 分）；fixed 25 s 抽测 4/4；进入 big 后节点按配置自动停止；
+* small 单独复测 5/5（250 分）；fixed 25 s 抽测 4/4；big 不再停止（解除限制后抽测 4 发 4 中）；
 * 独立启动 vs bringup（small 模式各 22 s）：两者均 3/3，且 `imageAge≈0.03 s`、
   `tImpact≈0.25 s`、`fireDelay≈0.02–0.03 s`、预测落点前移 ≈7.1–7.5 cm 一致
   （mm 级差异来自各自目标窗口相位），不再出现独立启动滞后；

@@ -22,7 +22,7 @@ submission/                        ← Git 仓库根目录（版本管理，远�
 ├── README.md                      本文件
 ├── technical_report.pdf           技术报告（含原理、公式、实验与截图）
 ├── technical_report.md            技术报告 Markdown 源
-├── autoaim_demo.mp4               2026-12-18 全流程（fixed→random_fixed→small→big 停止，600 分）
+├── autoaim_demo.mp4               2026-12-18 全流程并在 big 继续（解除 big 限制，840 分）
 ├── autoaim_small_demo.mp4         small 阶段单独复测（5/5，250 分；含管线时延补偿）
 ├── screenshots/
 │   ├── 01_fixed_states.png        fixed：3 个 ACTIVE + 1 个 PENDING 状态标注
@@ -30,7 +30,8 @@ submission/                        ← Git 仓库根目录（版本管理，远�
 │   ├── 03_small_states.png        small：4 个 ACTIVE + 1 个 PENDING + PRED/AIM
 │   ├── 04_pending_zoom.png        待激活靶放大（状态 / Z 轴 / PRED / AIM）
 │   ├── 05_states_overview.png     fixed 与 small 状态标注对比
-│   └── 06_small_hud.png           small 阶段 HUD（moving=yes / omega）
+│   ├── 06_small_hud.png           small 阶段 HUD（moving=yes / omega）
+│   └── 07_big_states.png          big 阶段：状态标注 + PRED/AIM（已解除 big 限制）
 └── robomini_autoaim/              算法包源码（Git 仓库中与提交包同版本）
     ├── src/ include/ msg/ config/ launch/ scripts/ tools/ docs/
     ├── CMakeLists.txt  package.xml  README.md
@@ -84,16 +85,18 @@ ros2 launch robomini_autoaim autoaim.launch.py display:=false record:=true \
 | fixed | 5/5 | 5 | 150（30/发） | 150 |
 | random_fixed | 5/5 | 5 | 200（40/发） | 350 |
 | small | 5/5 | 5 | 250（50/发） | 600 |
-| big | 不处理 | – | – | 进入即停止程序 |
+| big（解除限制抽测） | 4/4 | 4 | 240（60/发） | 840 |
 
-* `/score`：`total=600`、`mode_hits=[5,5,5,0]`、`balls_fired=15`（**15 发 15 中**）；
-* 视频：`autoaim_demo.mp4`（全流程）；`autoaim_small_demo.mp4`（small 单独 5/5、250 分）；
+* `/score`（full_flow4）：`total=600`、`mode_hits=[5,5,5,0]`、`balls_fired=15`（**15 发 15 中**）；
+  `/score`（big_test1，运行 140 s）：`total=840`、`mode_hits=[5,5,5,4]`、`balls_fired=19`；
+  节点在 big 中持续运行、不再停止（由测试脚本结束）；
+* 视频：`autoaim_demo.mp4`（全流程并继续打 big，840 分）；`autoaim_small_demo.mp4`（small 单独 5/5、250 分）；
 * 节点视觉命中计数在阶段切换时漏计 1 次（14/15），得分以裁判 `/score` 为准；
 * 切靶预测：fixed/random_fixed 阶段世界速度估计恒为 0（`|omega|` 均值/最大 0.00/0.00），
   切靶后预测落点不再乱飘；small 阶段 `|omega|` 均值 0.35、最大 0.97 rad/s；
 * 独立启动 vs bringup（small 各 22 s）：均 3/3；`imageAge≈0.03 s`、`tImpact≈0.25 s`、
   `fireDelay≈0.02–0.03 s`、预测落点前移 ≈7.1–7.5 cm 一致，无独立启动滞后；
-* 进入 big 后节点按队伍要求 `rclcpp::shutdown()` 停止，launch 同步退出；
+* big 模式已解除限制：不再 `shutdown`，继续跟踪/开火；抽测 big 4/4（+240，累计 840）；
 * 本机无 GPU 时仿真 CPU 渲染约 5–10 Hz、图像处理约 25–35 ms/帧。
 
 ## 算法要点（详见技术报告）
@@ -119,7 +122,8 @@ ros2 launch robomini_autoaim autoaim.launch.py display:=false record:=true \
 * **实际描点与开火**：预测落点按抛物线反解的 yaw/pitch 重投影到相机；当前预测像素追上
   实际描点并连续稳定 10 帧后开火（静止 15 px / 运动 45 px），单发点射、冷却 1.0 s、
   单靶最多 4 发、运动靶切换前 2.7 s 停火；
-* **终止**：small 官方死局（4 已激活/1 熄灭/0 pending）持续 0.8 s 或进入 big 时停止；
+* **终止**：small 官方死局（4 已激活/1 熄灭/0 pending）持续 0.8 s 时停止；**big 不再停止**，
+  按通用瞄准链路继续跟踪/开火（未针对 big 专门调参）；
   `/rune/state`、`/score` 仅用于 HUD 与停止监测，不参与瞄准/开火。
 
 ## 已知问题
@@ -127,7 +131,8 @@ ros2 launch robomini_autoaim autoaim.launch.py display:=false record:=true \
 * 4 灯条关联要求 4 根完整；遮挡到 3 根时 pending 短暂消失（未实现 P3P）；
 * `x+y` 读序在靶面滚转使中间两点交换时构成镜像对应，已用固定绕序回退；
 * 图像/云台时延（`gimbal_state_delay`）为固定标定值，换渲染环境或实车需重新标定；
-* 节点视觉命中计数在阶段切换瞬间可能漏计，得分以 `/score` 为准。
+* 节点视觉命中计数在阶段切换瞬间可能漏计，得分以 `/score` 为准；
+* big 模式未做专门调参（通用世界速度+抛物线链路抽测 4/4），变速/变幅运动可进一步加前馈。
 
 ## 版本管理
 

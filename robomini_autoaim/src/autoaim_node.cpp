@@ -207,7 +207,6 @@ private:
     declare_parameter<int>("fire_stable_frames", 10);
     declare_parameter<double>("switch_guard", 2.7);
     declare_parameter<bool>("stop_on_small_stuck", true);
-    declare_parameter<bool>("stop_on_big", true);
     declare_parameter<double>("small_stuck_time", 0.8);
     declare_parameter<double>("static_omega", 0.12);
     declare_parameter<double>("yaw_offset_deg", 0.0);
@@ -439,9 +438,9 @@ private:
    * @brief 处理裁判侧 /rune/state（只用于 HUD 显示与"停止条件"监测，不参与控制）。
    *
    * 停止条件（用户要求）：
-   *   1. 小能量机关出现官方状态机卡死：4 个靶已激活、1 个熄灭、无 pending，
-   *      持续 small_stuck_time 秒后直接关闭程序（不再空转）；
-   *   2. 进入大能量机关（big）：不处理 big，直接关闭程序。
+   *   小能量机关出现官方状态机卡死：4 个靶已激活、1 个熄灭、无 pending，
+   *   持续 small_stuck_time 秒后直接关闭程序（不再空转）。
+   *   进入大能量机关（big）不再停止，按通用瞄准链路继续跟踪/开火。
    *
    * 注意：该回调只做监测/退出，不改变任何瞄准/开火决策。
    *
@@ -452,12 +451,6 @@ private:
     refereeMode_ = msg->mode;
     refereeRound_ = msg->round;
     refereeValid_ = true;
-
-    if (msg->mode == "big" && stopOnBig_) {
-      RCLCPP_WARN(get_logger(), "检测到 big 模式：按配置不处理 big，停止程序");
-      rclcpp::shutdown();
-      return;
-    }
 
     int pendingCount = 0;
     int activeCount = 0;
@@ -1011,7 +1004,6 @@ private:
   std::string refereeMode_;
   uint32_t refereeRound_ = 0;
   bool stopOnSmallStuck_ = true;
-  bool stopOnBig_ = true;
   double smallStuckTime_ = 0.8;
   double smallStuckSince_ = -1.0;
   int refereeScore_ = 0;
